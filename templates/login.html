@@ -1,0 +1,18 @@
+{{define "content"}}
+<div class="card signin">
+  <div class="airmail"></div>
+  <span class="brand">{{template "logo"}}Domailm</span>
+  {{if .D.Local}}
+  <form method="post" action="/login" class="stack">
+    <label>用户名或邮箱地址<input name="username" autocomplete="username" required autofocus></label>
+    <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn primary block">登录</button>
+  </form>
+  {{end}}
+  {{if .D.OIDC}}
+  {{if .D.Local}}<div class="or">或</div>{{end}}
+  <a class="btn block" href="/auth/oidc/start">使用 {{.D.OIDCName}} 登录</a>
+  {{end}}
+  <p class="hint">邮件客户端用 App 密码登录，不是这里的密码。</p>
+</div>
+{{end}}

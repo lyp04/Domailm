@@ -1,0 +1,34 @@
+{{define "content"}}
+<header class="bar"><h1>用户</h1></header>
+<p class="hint">给别人开账号后，到「收信规则」把某个邮箱地址或某个子域分配给 TA。TA 登录后只能看到分配给自己的邮件。</p>
+{{range .D.Users}}
+<section class="card">
+  <form method="post" action="/admin/users/{{.ID}}/update" class="stack">
+    <h3>{{.Username}} {{if .IsAdmin}}<span class="tag">管理员</span>{{end}} {{if .OIDCSub}}<span class="tag">已绑定 SSO</span>{{end}}</h3>
+    <div class="cols">
+      <label>显示名称<input name="display_name" value="{{.DisplayName}}"></label>
+      <label>默认发件地址<input name="default_address" value="{{.DefaultAddress}}"></label>
+      <label>SSO 账号（邮箱或用户名）<input name="oidc_match" value="{{.OIDCMatch}}" placeholder="首次 SSO 登录时按此匹配"></label>
+      <label>重设密码（留空不改）<input name="password" type="password" autocomplete="new-password"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="is_admin" value="1" {{if .IsAdmin}}checked{{end}} {{if eq .ID $.User.ID}}disabled{{end}}> 管理员</label>
+    <div class="rowbtns"><button class="btn">保存</button>
+    {{if ne .ID $.User.ID}}<button class="btn danger" formaction="/admin/users/{{.ID}}/delete" data-confirm="确定删除用户 {{.Username}}？TA 的全部邮件会一并删除。">删除</button>{{end}}</div>
+  </form>
+</section>
+{{end}}
+<section class="card">
+  <h2>添加用户</h2>
+  <form method="post" action="/admin/users" class="stack">
+    <div class="cols">
+      <label>用户名<input name="username" required></label>
+      <label>显示名称<input name="display_name"></label>
+      <label>默认发件地址<input name="default_address" placeholder="name@example.com"></label>
+      <label>SSO 账号（邮箱或用户名）<input name="oidc_match" placeholder="{{if .D.OIDC}}TA 在 SSO 里的邮箱或用户名{{else}}尚未配置 SSO{{end}}"></label>
+      <label>密码（用 SSO 登录的可留空）<input name="password" type="password" autocomplete="new-password"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="is_admin" value="1"> 管理员</label>
+    <button class="btn primary">添加</button>
+  </form>
+</section>
+{{end}}

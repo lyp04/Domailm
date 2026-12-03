@@ -1,0 +1,28 @@
+{{define "content"}}
+<header class="bar"><h1>系统设置</h1></header>
+<form method="post" action="/admin/system" class="stack">
+<section class="card stack">
+  <h2>这台服务器</h2>
+  <div class="cols">
+    <label>邮件服务器主机名<input name="hostname" value="{{.D.Hostname}}" required>
+      <span class="hint">MX 记录指向它，证书也签给它。修改后需要重新检查各域名的 DNS。</span></label>
+    <label>网页访问地址（可选）<input name="public_url" value="{{.D.PublicURL}}" placeholder="https://{{.D.Hostname}}">
+      <span class="hint">放在反向代理后面或用了非标准端口时填写，SSO 回调地址以此为准。</span></label>
+    <label>公网 IPv4<input name="ipv4" value="{{.D.IPv4}}" placeholder="203.0.113.10"></label>
+    <label>公网 IPv6（可选）<input name="ipv6" value="{{.D.IPv6}}"></label>
+  </div>
+  <label>DNS 检测使用的解析服务器<input name="dns" value="{{.D.DNS}}">
+    <span class="hint">逗号分隔的 <code>IP:端口</code>；填 <code>system</code> 使用系统解析器。</span></label>
+</section>
+<section class="card stack">
+  <h2>发信中继（可选）</h2>
+  <p class="hint">留空表示直接投递到对方服务器（需要出站 25 端口）。如果 IP 信誉不佳或 25 端口被封，可以填一个 SMTP 中继，所有外发邮件都经它发出。</p>
+  <div class="cols">
+    <label>中继地址<input name="relay_host" value="{{.D.RelayHost}}" placeholder="smtp.relay.example:587"></label>
+    <label>用户名<input name="relay_user" value="{{.D.RelayUser}}" autocomplete="off"></label>
+    <label>密码<input name="relay_pass" type="password" autocomplete="off" placeholder="{{if .D.HasRelayPass}}已保存，留空不改{{end}}"></label>
+  </div>
+</section>
+<button class="btn primary">保存</button>
+</form>
+{{end}}

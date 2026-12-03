@@ -1,0 +1,42 @@
+{{define "content"}}
+<header class="bar">
+  <h1>我的地址</h1>
+  <form method="get" action="/addresses" class="search">
+    {{if .D.Only}}<input type="hidden" name="show" value="alert">{{end}}
+    <input type="search" name="q" value="{{.D.Q}}" placeholder="筛选地址或发件方" aria-label="筛选地址或发件方">
+  </form>
+</header>
+<p class="hint">收到过外部来信的每个地址，以及谁在往这个地址写信。一个地址第一次收到信时，那个发件方记为它的「预期发件方」；之后有别的发件方写到这个地址，就说明它可能被泄露或转给了第三方。</p>
+
+<section class="card">
+  <div class="stats">
+    <div><b>{{.D.Total}}</b><span>个地址在用</span></div>
+    <div class="{{if .D.Alerts}}bad{{end}}"><b>{{.D.Alerts}}</b><span>个收到非预期发件方的来信，待确认</span></div>
+    <div><b>{{.D.Leaks}}</b><span>个已确认泄露</span></div>
+  </div>
+  <div class="rowbtns">
+    <a class="btn small {{if not .D.Only}}primary{{end}}" href="/addresses{{if .D.Q}}?q={{.D.Q}}{{end}}">全部</a>
+    <a class="btn small {{if .D.Only}}primary{{end}}" href="/addresses?show=alert{{if .D.Q}}&q={{.D.Q}}{{end}}">只看有问题的</a>
+  </div>
+</section>
+
+{{if .D.List}}
+<section class="card flush addrlist">
+  {{range .D.List}}
+  <a class="row {{.Status}}" href="/addresses/view?addr={{.Address}}">
+    <span class="state"><i class="ico i-{{if eq .Status "ok"}}check{{else if eq .Status "open"}}globe{{else}}alert{{end}}"></i></span>
+    <span class="addr">{{.Address}}</span>
+    <span class="from">
+      {{if .Unexpected}}<span class="why">非预期：</span>{{range .Unexpected}}<span class="tag k-new">{{.Domain}}</span>{{end}}
+      {{else if .Open}}<span class="sub">公开地址，不检查发件方</span>
+      {{else}}{{range .Expected}}<span class="tag">{{.Domain}}</span>{{end}}{{range .Leaks}}<span class="tag k-leak">泄露：{{.Domain}}</span>{{end}}{{end}}
+    </span>
+    <span class="num">{{.Count}} 封</span>
+    <span class="date">{{fmtTime .Last}}</span>
+  </a>
+  {{end}}
+</section>
+{{else}}
+<p class="empty">{{if or .D.Q .D.Only}}没有符合条件的地址。{{else}}还没有地址收到过外部来信。{{end}}</p>
+{{end}}
+{{end}}

@@ -1,0 +1,36 @@
+{{define "content"}}
+<div class="card signin wide">
+  <div class="airmail"></div>
+  <span class="brand">{{template "logo"}}Domailm</span>
+  {{if .D.NeedToken}}
+  <h1>需要设置令牌</h1>
+  <p>为了防止别人抢先初始化，设置向导要带上启动日志里打印的令牌。</p>
+  <p>请在服务器的启动日志里找到形如 <code>/setup?token=…</code> 的链接并打开。</p>
+  {{else}}
+  <div>
+    <span class="steps">第 1 步 / 共 2 步</span>
+    <h1>创建管理员，添加域名</h1>
+  </div>
+  <p class="hint">下一步会检测 DNS，告诉你哪些记录已经就绪、哪些还要改。</p>
+  <form method="post" action="/setup" class="stack">
+    <input type="hidden" name="token" value="{{.D.Token}}">
+    <h3>管理员账号</h3>
+    <div class="cols">
+      <label>用户名<input name="username" value="{{.D.Username}}" required autofocus placeholder="例如 me"></label>
+      <label>显示名称<input name="display_name" value="{{.D.DisplayName}}" placeholder="发信时显示给对方"></label>
+    </div>
+    <label>登录密码<input name="password" type="password" minlength="10" required autocomplete="new-password" placeholder="至少 10 位"></label>
+    <h3>域名</h3>
+    <label>你的域名<input name="domain" value="{{.D.Domain}}" required placeholder="example.com">
+      <span class="hint">没有单独设置规则的地址，邮件全部进入管理员的收件箱。</span></label>
+    <label class="check"><input type="checkbox" name="include_subdomains" value="1" {{if .D.Sub}}checked{{end}}> 同时接收所有子域的邮件（任意地址@任意子域）</label>
+    <h3>这台服务器</h3>
+    <div class="cols">
+      <label>邮件服务器主机名<input name="hostname" value="{{.D.Hostname}}" placeholder="留空用 mail.你的域名"></label>
+      <label>公网 IPv4 地址<input name="ipv4" value="{{.D.IP}}" placeholder="203.0.113.10"></label>
+    </div>
+    <button class="btn primary">创建并检查 DNS</button>
+  </form>
+  {{end}}
+</div>
+{{end}}

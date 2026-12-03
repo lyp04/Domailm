@@ -1,0 +1,16 @@
+{{define "content"}}
+<header class="bar"><h1>发信队列</h1><a class="btn" href="/admin/queue">刷新</a></header>
+<p class="hint">最近 100 条外发记录。暂时失败的邮件会在 2 天多的时间里重试 9 次，仍失败则给发件人退信。</p>
+<section class="card">
+  <table class="grid">
+    <thead><tr><th>时间</th><th>发件</th><th>收件</th><th>状态</th><th>尝试</th><th>说明</th></tr></thead>
+    <tbody>
+    {{range .D.List}}
+    <tr><td>{{fmtTime .Created}}</td><td>{{if .MailFrom}}{{.MailFrom}}{{else}}<span class="muted">（自动回复）</span>{{end}}</td><td>{{.RcptTo}}</td>
+      <td><span class="pill s-{{.Status}}">{{if eq .Status "sent"}}已送达{{else if eq .Status "failed"}}失败{{else}}排队中{{end}}</span></td>
+      <td>{{.Attempts}}</td><td class="wrap">{{.LastError}}{{if eq .Status "queued"}}{{if .Attempts}} <span class="muted">下次重试 {{fmtTime .NextAttempt}}</span>{{end}}{{end}}</td></tr>
+    {{else}}<tr><td colspan="6" class="muted">还没有外发邮件。</td></tr>{{end}}
+    </tbody>
+  </table>
+</section>
+{{end}}

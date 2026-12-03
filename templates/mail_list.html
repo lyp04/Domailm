@@ -1,0 +1,25 @@
+{{define "content"}}
+<header class="bar">
+  <h1>{{boxLabel .D.Box}}</h1>
+  <span class="meta">{{.D.Total}} 封</span>
+  <div class="pager">
+    {{if gt .D.Page 1}}<a class="btn small" href="/mail?box={{.D.Box}}&page={{.D.Prev}}">上一页</a>{{end}}
+    {{if .D.More}}<a class="btn small" href="/mail?box={{.D.Box}}&page={{.D.Next}}">下一页</a>{{end}}
+  </div>
+</header>
+{{if .D.Rows}}
+<section class="card flush maillist">
+  {{range .D.Rows}}
+  <a class="row {{if .Unread}}unread{{end}}" href="/mail/view?id={{.ID}}">
+    <span class="dot"></span>
+    <span class="from">{{if .FromName}}{{.FromName}}{{else if .FromAddr}}{{.FromAddr}}{{else}}（无发件人）{{end}}</span>
+    <span class="subj"><span class="t">{{if .Subject}}{{.Subject}}{{else}}（无主题）{{end}}</span>{{if .Check.Status}}<span class="tag k-{{.Check.Status}}">{{.Check.Label}}</span>{{end}}{{if categoryLabel .Category}}<span class="tag c-{{.Category}}">{{categoryLabel .Category}}</span>{{end}}</span>
+    <span class="rcpt" title="这封信是发到 {{.RcptTo}} 的">{{.RcptTo}}</span>
+    <span class="date">{{fmtTime .Date}}</span>
+  </a>
+  {{end}}
+</section>
+{{else}}
+<p class="empty">这里还没有邮件。</p>
+{{end}}
+{{end}}

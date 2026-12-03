@@ -1,0 +1,23 @@
+{{define "content"}}
+<header class="bar"><h1>域名与 DNS</h1></header>
+<section class="card">
+  <table class="grid">
+    <thead><tr><th>域名</th><th>子域</th><th>DKIM 选择器</th><th></th></tr></thead>
+    <tbody>
+    {{range .D.Domains}}
+    <tr><td><a href="/admin/domains/{{.ID}}"><strong>{{.Name}}</strong></a></td>
+      <td>{{if .IncludeSubdomains}}全部接收{{else}}仅按规则{{end}}</td><td><code>{{.DKIMSelector}}</code></td>
+      <td class="end"><a class="btn small" href="/admin/domains/{{.ID}}">检查 DNS</a></td></tr>
+    {{else}}<tr><td colspan="4" class="muted">还没有域名。</td></tr>{{end}}
+    </tbody>
+  </table>
+</section>
+<section class="card">
+  <h2>添加域名</h2>
+  <form method="post" action="/admin/domains" class="stack">
+    <label>域名<input name="name" placeholder="example.com" required></label>
+    <label class="check"><input type="checkbox" name="include_subdomains" value="1" checked> 同时接收所有子域的邮件</label>
+    <button class="btn primary">添加并检查 DNS</button>
+  </form>
+</section>
+{{end}}

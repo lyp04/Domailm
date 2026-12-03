@@ -1,0 +1,36 @@
+{{define "content"}}
+<header class="bar"><h1>SSO 登录（OIDC）</h1></header>
+<p class="hint">接入 Casdoor、Keycloak、Authentik、Authelia 等任何支持 OpenID Connect 的身份平台后，网页端可以用它登录。邮件客户端不走 SSO，仍然使用 App 密码。</p>
+<section class="card">
+  <h2>在身份平台里这样填</h2>
+  <table class="grid kv">
+    <tr><th>回调地址 (Redirect URL)</th><td class="val"><code class="wrap" id="cb">{{.D.Callback}}</code><button type="button" class="btn small" data-copy="cb">复制</button></td></tr>
+    <tr><th>授权方式</th><td>Authorization Code（支持 PKCE）</td></tr>
+    <tr><th>需要的范围</th><td><code>openid profile email</code></td></tr>
+  </table>
+  <p class="hint">Casdoor：在「应用」里新建应用，把上面的回调地址加入「重定向 URL」，然后把应用的 Client ID / Client Secret 填到下面；Issuer 填 Casdoor 的访问地址（如 <code>https://sso.example.com</code>）。</p>
+</section>
+<section class="card">
+  <form method="post" action="/admin/oidc" class="stack">
+    <label>Issuer 地址<input name="issuer" value="{{.D.Issuer}}" placeholder="https://sso.example.com">
+      <span class="hint">该地址下应能访问 <code>/.well-known/openid-configuration</code>。留空即停用 SSO。</span></label>
+    <div class="cols">
+      <label>Client ID<input name="client_id" value="{{.D.ClientID}}"></label>
+      <label>Client Secret<input name="client_secret" type="password" autocomplete="off" placeholder="{{if .D.HasSecret}}已保存，留空不改{{end}}"></label>
+      <label>范围 (Scopes)<input name="scopes" value="{{.D.Scopes}}"></label>
+      <label>登录按钮上显示的名称<input name="name" value="{{.D.Name}}"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="local_login_disabled" value="1" {{if .D.LocalDisabled}}checked{{end}} {{if not .D.ViaOIDC}}disabled{{end}}> 关闭网页端的密码登录，只允许 SSO</label>
+    {{if not .D.ViaOIDC}}<p class="hint">这一项只有在你本次是通过 SSO 登录时才能勾选，以免把自己锁在外面。</p>{{end}}
+    <button class="btn primary">保存并测试连接</button>
+  </form>
+</section>
+<section class="card">
+  <h2>谁可以用 SSO 登录</h2>
+  <p>SSO 账号不会自动获得邮箱。两种方式授权：</p>
+  <ul>
+    <li>已有密码的用户（包括你自己）：登录后在「个人设置」里点「绑定 SSO 账号」。{{if not .D.Linked}}<a href="/auth/oidc/start?link=1">现在绑定我的账号</a>{{else}}<span class="muted">你已绑定。</span>{{end}}</li>
+    <li>给别人开号：在「用户」里填上 TA 在 SSO 里的邮箱或用户名，TA 首次用 SSO 登录时自动绑定。</li>
+  </ul>
+</section>
+{{end}}

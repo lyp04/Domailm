@@ -1,0 +1,96 @@
+{{define "content"}}
+<header class="bar">
+  <a class="btn" href="/admin/domains">← 域名</a>
+  <h1>{{.D.Domain.Name}}</h1>
+  <a class="btn primary" href="/admin/domains/{{.D.Domain.ID}}">重新检测</a>
+</header>
+
+<section class="card progress">
+  <div class="line">
+    <span class="big">{{.D.Ready}}<small> / {{.D.Required}}</small></span>
+    <strong>{{if .D.Todo}}条必需的 DNS 记录已就绪，还有 {{.D.Todo}} 条要处理{{else}}条必需的 DNS 记录全部就绪{{end}}</strong>
+  </div>
+  <div class="segs">{{range .D.Records}}{{if not .Optional}}<i class="{{.Status}}" title="{{.Purpose}}"></i>{{end}}{{end}}</div>
+  <p class="hint">{{if .D.Todo}}照下面的值到域名的 DNS 服务商添加或修改，生效后点「重新检测」。{{end}}检测于 {{fullTime .D.Checked}}。新记录通常几分钟内生效，个别服务商会更久。</p>
+</section>
+
+{{if .D.Todo}}
+<h2 class="sect">需要处理</h2>
+<section class="card flush checklist">
+  {{range .D.Records}}{{if and (not .Optional) (not .Ready)}}{{template "rec" .}}{{end}}{{end}}
+</section>
+{{end}}
+
+{{if .D.Ready}}
+<h2 class="sect">已就绪</h2>
+<section class="card flush checklist">
+  {{range .D.Records}}{{if and (not .Optional) .Ready}}{{template "rec" .}}{{end}}{{end}}
+</section>
+{{end}}
+
+<h2 class="sect">连通性</h2>
+<section class="card flush checklist">
+  {{range .D.Probes}}
+  <div class="rec {{if .OK}}ok{{else}}missing{{end}}">
+    <div class="rechead">
+      <span class="state"><i class="ico i-{{if .OK}}check{{else}}alert{{end}}"></i></span>
+      <strong>{{.Name}}</strong><span class="word">{{if .OK}}正常{{else}}需要处理{{end}}</span>
+    </div>
+    <p class="found">{{.Detail}}</p>
+  </div>
+  {{end}}
+</section>
+
+<h2 class="sect">可选记录</h2>
+<p class="hint">不影响收发。配上后，邮件客户端只填邮箱地址就能自动找到服务器。</p>
+<section class="card flush checklist">
+  {{range .D.Records}}{{if .Optional}}{{template "rec" .}}{{end}}{{end}}
+</section>
+
+<h2 class="sect">域名设置</h2>
+<section class="card">
+  <form method="post" action="/admin/domains/{{.D.Domain.ID}}/update" class="stack">
+    <label>域名所有者
+      <select name="owner_id">{{range .D.Users}}<option value="{{.ID}}" {{if eq .ID $.D.Domain.OwnerID}}selected{{end}}>{{.Username}}</option>{{end}}</select>
+      <span class="hint">没有单独规则的邮件都进入 TA 的收件箱。</span></label>
+    <label class="check"><input type="checkbox" name="include_subdomains" value="1" {{if .D.Domain.IncludeSubdomains}}checked{{end}}> 接收所有子域的邮件</label>
+    <button class="btn">保存</button>
+  </form>
+  <form method="post" action="/admin/domains/{{.D.Domain.ID}}/delete" class="danger-zone" data-confirm="确定移除域名 {{.D.Domain.Name}}？之后发到该域名的邮件会被拒收。">
+    <button class="btn danger">移除这个域名</button>
+  </form>
+</section>
+{{end}}
+
+{{define "rec"}}
+{{if .Ready}}
+<details class="rec ok">
+  <summary class="rechead">
+    <span class="state"><i class="ico i-check"></i></span>
+    <strong>{{.Purpose}}</strong><span class="addr">{{.Type}} {{.FQDN}}</span><span class="word">已就绪</span>
+  </summary>
+  {{template "dnsline" .}}
+  {{if .Note}}<p class="hint">{{.Note}}</p>{{end}}
+</details>
+{{else}}
+<div class="rec {{.Status}}{{if .Optional}} opt{{end}}">
+  <div class="rechead">
+    <span class="state"><i class="ico i-{{if eq .Status "missing"}}plus{{else}}alert{{end}}"></i></span>
+    <strong>{{.Purpose}}</strong>
+    <span class="word">{{if eq .Status "missing"}}{{if .Optional}}未配置{{else}}需要添加{{end}}{{else if eq .Status "wrong"}}需要修改{{else}}无法确认{{end}}</span>
+  </div>
+  {{template "dnsline" .}}
+  {{if .Found}}<p class="found">当前解析到：{{range .Found}}<code class="wrap">{{.}}</code> {{end}}</p>{{end}}
+  {{if .Note}}<p class="hint">{{.Note}}</p>{{end}}
+</div>
+{{end}}
+{{end}}
+
+{{define "dnsline"}}
+<div class="dnsline">
+  <div><span class="k">类型</span><span class="t">{{.Type}}</span></div>
+  <div class="wrap" title="{{.FQDN}}"><span class="k">主机记录</span>{{.Host}}</div>
+  <div class="wrap"><span class="k">记录值</span>{{.Value}}</div>
+  <button type="button" class="btn small" data-copy-text="{{.Value}}">复制</button>
+</div>
+{{end}}

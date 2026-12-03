@@ -1,0 +1,14 @@
+{{define "content"}}
+<header class="bar"><h1>{{.Title}}</h1></header>
+<form method="post" action="/send" enctype="multipart/form-data" class="card stack compose">
+  <input type="hidden" name="reply_to" value="{{.D.ReplyTo}}">
+  <label>发件地址<input name="from" value="{{.D.From}}" required>
+    <span class="hint">可以填你有权使用的任意地址；回复时已自动填入对方来信的收件地址。</span></label>
+  <label>收件人<input name="to" value="{{.D.To}}" required placeholder="多个地址用逗号分隔"></label>
+  <label>抄送<input name="cc" value="{{.D.Cc}}"></label>
+  <label>主题<input name="subject" value="{{.D.Subject}}"></label>
+  <label>正文<textarea name="body" rows="16">{{.D.Body}}</textarea></label>
+  <label>附件<input type="file" name="attachments" multiple></label>
+  <div><button class="btn primary">发送</button> <a class="btn" href="/">取消</a></div>
+</form>
+{{end}}

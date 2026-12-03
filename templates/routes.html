@@ -1,0 +1,25 @@
+{{define "content"}}
+<header class="bar"><h1>收信规则</h1></header>
+<p class="hint">默认情况下，域名下所有地址的来信都进入域名所有者的收件箱。在这里把某个邮箱或某个子域分给别人：匹配时最具体的规则优先（单个地址 &gt; 子域 &gt; 上级域）。被分配的人也可以用这些地址发信。</p>
+<section class="card">
+  <table class="grid">
+    <thead><tr><th>地址或子域</th><th>交给</th><th>所有者留副本</th><th></th></tr></thead>
+    <tbody>
+    {{range .D.Routes}}
+    <tr><td><span class="addr">{{.Pattern}}</span></td><td>{{.Username}}</td><td>{{if .KeepOwnerCopy}}是{{else}}否{{end}}</td>
+      <td class="end"><form method="post" action="/admin/routes/{{.ID}}/delete"><button class="btn danger small">删除</button></form></td></tr>
+    {{else}}<tr><td colspan="4" class="muted">还没有规则，所有邮件都进入域名所有者的收件箱。</td></tr>{{end}}
+    </tbody>
+  </table>
+</section>
+<section class="card">
+  <h2>添加规则</h2>
+  <form method="post" action="/admin/routes" class="stack">
+    <label>地址或子域<input name="pattern" required placeholder="alice@example.com 或 @team.example.com">
+      <span class="hint"><code>alice@example.com</code> 只匹配这一个地址；<code>@team.example.com</code> 匹配该子域（及其下级子域）的全部地址。</span></label>
+    <label>交给<select name="user_id">{{range .D.Users}}<option value="{{.ID}}">{{.Username}}</option>{{end}}</select></label>
+    <label class="check"><input type="checkbox" name="keep_owner_copy" value="1"> 同时给域名所有者留一份副本</label>
+    <button class="btn primary">添加</button>
+  </form>
+</section>
+{{end}}

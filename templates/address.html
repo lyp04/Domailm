@@ -1,0 +1,67 @@
+{{define "content"}}
+<header class="bar">
+  <a class="btn" href="/addresses">← 我的地址</a>
+  <h1 class="addr">{{.D.Info.Address}}</h1>
+  <form method="post" action="/addresses/open">
+    <input type="hidden" name="addr" value="{{.D.Info.Address}}">
+    {{if .D.Info.Open}}<button class="btn" name="open" value="0">恢复检查发件方</button>
+    {{else}}<button class="btn" name="open" value="1">设为公开地址</button>{{end}}
+  </form>
+</header>
+
+{{if .D.Info.Open}}
+<p class="hint">这是公开地址：谁给它写信都算正常，不做泄露检查。只给过某一家的地址不要设成公开。</p>
+{{else if .D.Info.Unexpected}}
+<div class="flash warn">有 {{len .D.Info.Unexpected}} 个非预期的发件方往这个地址写过信。确认一下它们是不是同一家公司的其他域名；不是的话，这个地址就是被泄露了。</div>
+{{end}}
+
+<section class="card">
+  <h2>谁往这个地址写过信</h2>
+  <table class="grid">
+    <thead><tr><th>发件方</th><th>状态</th><th>来信</th><th>首次</th><th>最近</th><th></th></tr></thead>
+    <tbody>
+    {{range .D.Info.Senders}}
+    <tr>
+      <td><span class="addr">{{.Domain}}</span></td>
+      <td>{{if $.D.Info.Open}}<span class="pill">不检查</span>
+        {{else if eq .State 1}}<span class="pill good">预期发件方</span>
+        {{else if eq .State 2}}<span class="pill bad">已确认泄露</span>
+        {{else}}<span class="pill bad">非预期，待确认</span>{{end}}</td>
+      <td class="num">{{.Count}} 封{{if and .Unverified (eq .State 1)}} <span class="sub">其中 {{.Unverified}} 封未通过发件验证</span>{{end}}</td>
+      <td class="num">{{fmtTime .First}}</td>
+      <td class="num">{{fmtTime .Last}}</td>
+      <td class="end">
+        {{if not $.D.Info.Open}}
+        <form method="post" action="/addresses/sender" class="rowbtns">
+          <input type="hidden" name="addr" value="{{$.D.Info.Address}}"><input type="hidden" name="domain" value="{{.Domain}}">
+          {{if eq .State 1}}<button class="btn small" name="state" value="new">不是预期发件方</button>
+          {{else if eq .State 2}}<button class="btn small" name="state" value="expected">其实是预期发件方</button>
+          {{else}}<button class="btn small" name="state" value="expected">是同一家，算预期</button><button class="btn small danger" name="state" value="leak">确认是泄露</button>{{end}}
+        </form>
+        {{end}}
+      </td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  <p class="hint">发件方按主域名归并（<code>mail.chase.com</code> 和 <code>alerts.chase.com</code> 都算 <code>chase.com</code>）。这里的记录不随邮件删除而消失。</p>
+</section>
+
+<h2 class="sect">发到这个地址的信</h2>
+{{if .D.Rows}}
+<section class="card flush maillist">
+  {{range .D.Rows}}
+  <a class="row {{if .Unread}}unread{{end}}" href="/mail/view?id={{.ID}}">
+    <span class="dot"></span>
+    <span class="from">{{if .FromName}}{{.FromName}}{{else if .FromAddr}}{{.FromAddr}}{{else}}（无发件人）{{end}}</span>
+    <span class="subj"><span class="t">{{if .Subject}}{{.Subject}}{{else}}（无主题）{{end}}</span>{{if .Check.Status}}<span class="tag k-{{.Check.Status}}">{{.Check.Label}}</span>{{end}}</span>
+    <span class="rcpt">{{boxLabel .Box}}</span>
+    <span class="date">{{fmtTime .Date}}</span>
+  </a>
+  {{end}}
+</section>
+{{if .D.Truncated}}<p class="hint">只显示最近 200 封。</p>{{end}}
+{{else}}
+<p class="empty">这个地址的来信都已经删除了，上面的发件方记录仍然保留。</p>
+{{end}}
+{{end}}
