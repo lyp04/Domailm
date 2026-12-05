@@ -1,0 +1,192 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---------- security & anti-spam ----------
+
+func (a *App) handleSecurity(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	bans, _ := a.store.Bans()
+	blocks, _ := a.store.SenderBlocks()
+	set := a.spamSettings()
+	var dnsblErrors []string
+	dnsblErrs.Range(func(k, v any) bool {
+		dnsblErrors = append(dnsblErrors, k.(string)+": "+v.(string))
+		return true
+	})
+	sort.Strings(dnsblErrors)
+	auto := 0
+	for _, b := range bans {
+		if !b.Manual {
+			auto++
+		}
+	}
+	dnsbl := strings.Join(set.DNSBL, ", ")
+	if a.store.Get("spam_dnsbl") == "off" {
+		dnsbl = "off"
+	}
+	a.render(w, r, c, "security", &pageData{Title: "安全与反垃圾", Nav: "security", D: map[string]any{
+		"Bans": bans, "AutoBans": auto, "Blocks": blocks, "Allowlist": a.store.Get("ip_allowlist"),
+		"S": set, "DNSBL": dnsbl, "DNSBLErrors": dnsblErrors,
+		"JunkScore": fmtScore(set.JunkScore), "RejectScore": fmtScore(set.RejectScore),
+		"DNSBLResolver": a.store.GetDefault("spam_dnsbl_resolver", "system"),
+	}})
+}
+
+func fmtScore(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
+
+func (a *App) handleSecuritySave(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	bool01 := func(k string) string {
+		if r.FormValue(k) == "1" {
+			return "1"
+		}
+		return "0"
+	}
+	junk, err1 := strconv.ParseFloat(strings.TrimSpace(r.FormValue("junk_score")), 64)
+	reject, err2 := strconv.ParseFloat(strings.TrimSpace(r.FormValue("reject_score")), 64)
+	switch {
+	case err1 != nil || err2 != nil || junk <= 0 || reject <= 0:
+		a.setFlash(w, "err", "分数阈值必须是正数")
+		redirectBack(w, r, "/admin/security")
+		return
+	case reject <= junk:
+		a.setFlash(w, "err", "拒收阈值必须高于归入垃圾邮件的阈值")
+		redirectBack(w, r, "/admin/security")
+		return
+	}
+	allow := strings.TrimSpace(r.FormValue("allowlist"))
+	for _, f := range strings.FieldsFunc(allow, func(r rune) bool { return r == ',' || r == '\n' || r == ' ' || r == '\r' || r == '\t' }) {
+		if len(parseCIDRList(f)) == 0 {
+			a.setFlash(w, "err", fmt.Sprintf("白名单里的 %q 不是 IP 地址或网段", f))
+			redirectBack(w, r, "/admin/security")
+			return
+		}
+	}
+	dnsbl := strings.TrimSpace(r.FormValue("dnsbl"))
+	if dnsbl == "" {
+		dnsbl = "off"
+	}
+	action := "score"
+	if r.FormValue("dnsbl_action") == "reject" {
+		action = "reject"
+	}
+	resolver := "system"
+	if r.FormValue("dnsbl_resolver") == "configured" {
+		resolver = "configured"
+	}
+	st := a.store
+	st.Set("spam_dnsbl", dnsbl)
+	st.Set("spam_dnsbl_action", action)
+	st.Set("spam_dnsbl_resolver", resolver)
+	st.Set("spam_greylist", bool01("greylist"))
+	st.Set("spam_rdns", bool01("rdns"))
+	st.Set("spam_rdns_reject", bool01("rdns_reject"))
+	st.Set("spam_block_exec", bool01("block_exec"))
+	st.Set("spam_junk_score", fmtScore(junk))
+	st.Set("spam_reject_score", fmtScore(reject))
+	st.Set("ip_allowlist", allow)
+	a.guard.reload()
+	a.setFlash(w, "ok", "已保存")
+	redirectBack(w, r, "/admin/security")
+}
+
+// banReason shows the reasons the guard records (in English, for logs and the CLI) in
+// the language of the web UI.
+func banReason(r string) string {
+	for _, rule := range offenseRules {
+		if r == rule.reason {
+			if zh, ok := banReasonsZH[r]; ok {
+				return zh
+			}
+		}
+	}
+	if r == defaultManualReason {
+		return "管理员手动封禁"
+	}
+	return r
+}
+
+var banReasonsZH = map[string]string{
+	"repeated failed logins":                     "多次登录失败",
+	"probing for addresses (unknown recipients)": "扫描邮箱地址（反复投递给不存在的地址）",
+	"trying to relay mail through this server":   "试图通过本服务器中转邮件",
+	"sending mail rejected as spam":              "反复发送被拒收的垃圾邮件",
+	"abusing the SMTP protocol":                  "滥用 SMTP 协议",
+}
+
+func (a *App) handleBanAdd(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	err := a.guard.BanManual(r.FormValue("ip"), strings.TrimSpace(r.FormValue("reason")))
+	a.result(w, r, "/admin/security", err, "已封禁")
+}
+
+func (a *App) handleBanRemove(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	err := a.guard.Unban(r.FormValue("ip"))
+	a.result(w, r, "/admin/security", err, "已解封")
+}
+
+func (a *App) handleSenderBlockAdd(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	p := strings.ToLower(strings.TrimSpace(r.FormValue("pattern")))
+	local, domain, ok := strings.Cut(p, "@")
+	if !ok || !validDomain(domain) || strings.ContainsAny(local, " <>\"") {
+		a.setFlash(w, "err", "格式应为 user@example.com 或 @example.com")
+		redirectBack(w, r, "/admin/security")
+		return
+	}
+	a.result(w, r, "/admin/security", a.store.AddSenderBlock(p), "已加入黑名单")
+}
+
+func (a *App) handleSenderBlockDelete(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	a.result(w, r, "/admin/security", a.store.DeleteSenderBlock(formID(r, "id")), "已移除")
+}
+
+// ---------- storage & backups ----------
+
+type backupFile struct {
+	Name string
+	Size int64
+	Time time.Time
+}
+
+func (a *App) handleStorage(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	st := a.store
+	var msgs, users int
+	var bytes int64
+	st.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(size),0) FROM messages`).Scan(&msgs, &bytes)
+	var blobs int
+	var blobBytes int64
+	// Distinct message files: identical mail to several recipients is stored once.
+	st.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(s),0) FROM (SELECT blob_id, MAX(size-length(hdr_prefix)) AS s FROM messages GROUP BY blob_id)`).Scan(&blobs, &blobBytes)
+	users = st.CountUsers()
+	var dbSize int64
+	for _, suffix := range []string{"", "-wal"} {
+		if fi, err := os.Stat(filepath.Join(st.dir, "domailm.db"+suffix)); err == nil {
+			dbSize += fi.Size()
+		}
+	}
+	var backups []backupFile
+	if entries, err := os.ReadDir(filepath.Join(st.dir, "backups")); err == nil {
+		for _, e := range entries {
+			if fi, err := e.Info(); err == nil && !e.IsDir() {
+				backups = append(backups, backupFile{e.Name(), fi.Size(), fi.ModTime()})
+			}
+		}
+		sort.Slice(backups, func(i, j int) bool { return backups[i].Time.After(backups[j].Time) })
+	}
+	free, freeOK := diskFree(st.dir)
+	v, _ := userVersion(st.db)
+	a.render(w, r, c, "storage", &pageData{Title: "存储与备份", Nav: "storage", D: map[string]any{
+		"Backend": st.GetDefault("storage_backend", "local"), "BackendName": st.blobs.Name(),
+		"DataDir": st.dir, "Messages": msgs, "Bytes": bytes, "Blobs": blobs, "BlobBytes": blobBytes, "Users": users,
+		"DBSize": dbSize, "Free": int64(free), "FreeOK": freeOK, "LowDisk": freeOK && free < minFreeDisk*4,
+		"Pending": st.PendingIndex(), "Schema": v, "Version": version, "Backups": backups,
+		"MaxMB": a.cfg.MaxMessageBytes >> 20,
+	}})
+}

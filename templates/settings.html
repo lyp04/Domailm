@@ -1,69 +1,85 @@
 {{define "content"}}
-<header class="bar"><h1>个人设置</h1></header>
+<header class="page-head">
+  <div class="titles">
+    <h1>个人设置</h1>
+    <p class="sub">App 密码、发信身份和网页登录方式。</p>
+  </div>
+</header>
 
-<section class="card" id="app-passwords">
-  <h2>App 密码</h2>
-  <p class="hint">邮件客户端（Apple Mail、Thunderbird、Outlook、手机自带邮箱等）用 App 密码登录。每个设备单独建一个，丢了设备只需撤销那一个。</p>
+<section class="card flush" id="app-passwords">
+  <div class="card-head"><div><h2>App 密码</h2><p>邮件客户端（Apple Mail、Thunderbird、Outlook、手机自带邮箱等）用 App 密码登录。每台设备单独建一个，丢了设备只需撤销那一个。</p></div></div>
   {{if .D.NewPassword}}
-  <div class="reveal">
-    <strong>新的 App 密码（只显示这一次，请现在复制）：</strong>
-    <div class="copyrow"><code id="newpw">{{.D.NewPassword}}</code><button type="button" class="btn" data-copy="newpw">复制</button></div>
+  <div class="card-body">
+    <div class="secret">
+      <strong>新的 App 密码 — 只显示这一次，请现在复制</strong>
+      <div class="copyrow"><code id="newpw">{{.D.NewPassword}}</code><button type="button" class="btn sm" data-copy="newpw"><i class="ico i-copy"></i>复制</button></div>
+    </div>
   </div>
   {{end}}
-  <table class="grid">
-    <thead><tr><th>名称</th><th>创建时间</th><th>最近使用</th><th></th></tr></thead>
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>名称</th><th>创建时间</th><th>最近使用</th><th class="end"><span class="sr-only">操作</span></th></tr></thead>
     <tbody>
     {{range .D.AppPasswords}}
-    <tr><td>{{.Name}}</td><td>{{fmtTime .Created}}</td><td>{{fmtTime .LastUsed}}</td>
-      <td class="end"><form method="post" action="/settings/app-passwords/delete"><input type="hidden" name="id" value="{{.ID}}"><button class="btn danger small">撤销</button></form></td></tr>
+    <tr><td><strong>{{.Name}}</strong></td><td class="num">{{fmtTime .Created}}</td><td class="num">{{fmtTime .LastUsed}}</td>
+      <td class="end"><form method="post" action="/settings/app-passwords/delete" data-confirm="撤销「{{.Name}}」？使用它的设备会立即无法收发邮件。"><input type="hidden" name="id" value="{{.ID}}"><button class="btn sm danger">撤销</button></form></td></tr>
     {{else}}
-    <tr><td colspan="4" class="muted">还没有 App 密码。</td></tr>
+    <tr><td colspan="4" class="empty-row">还没有 App 密码。</td></tr>
     {{end}}
     </tbody>
   </table>
-  <form method="post" action="/settings/app-passwords" class="inline">
-    <input name="name" placeholder="设备名称，例如 iPhone 邮件" required>
-    <button class="btn primary">生成 App 密码</button>
-  </form>
-
-  <h3>客户端配置</h3>
-  <table class="grid kv">
-    <tr><th>用户名</th><td><code>{{.User.Username}}</code>{{if .User.DefaultAddress}} 或 <code>{{.User.DefaultAddress}}</code>{{end}}</td></tr>
-    <tr><th>密码</th><td>上面生成的 App 密码</td></tr>
-    <tr><th>收信 IMAP</th><td><code>{{.D.Hostname}}</code> 端口 <code>993</code>（SSL/TLS），或 <code>143</code>（STARTTLS）</td></tr>
-    <tr><th>发信 SMTP</th><td><code>{{.D.Hostname}}</code> 端口 <code>465</code>（SSL/TLS），或 <code>587</code>（STARTTLS）</td></tr>
-  </table>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/settings/app-passwords" class="inline-form">
+      <input name="name" placeholder="设备名称，例如 iPhone 邮件" required aria-label="设备名称">
+      <button class="btn primary"><i class="ico i-plus"></i>生成</button>
+    </form>
+  </div>
 </section>
 
 <section class="card">
-  <h2>发信身份</h2>
-  <form method="post" action="/settings/account" class="stack">
-    <label>显示名称<input name="display_name" value="{{.User.DisplayName}}"></label>
-    <label>默认发件地址<input name="default_address" value="{{.User.DefaultAddress}}" required>
-      <span class="hint">在邮件客户端里把账号的邮箱地址填成这个。</span></label>
+  <div class="card-head"><div><h2>客户端配置</h2><p>在邮件客户端里手动添加账户时填写这些信息。</p></div></div>
+  <dl class="kv">
+    <dt>用户名</dt><dd><code>{{.User.Username}}</code>{{if .User.DefaultAddress}}<span class="muted">或</span><code>{{.User.DefaultAddress}}</code>{{end}}</dd>
+    <dt>密码</dt><dd>上面生成的 App 密码</dd>
+    <dt>收信 IMAP</dt><dd><code>{{.D.Hostname}}</code><span class="muted">端口</span><code>993</code><span class="muted">SSL/TLS，或</span><code>143</code><span class="muted">STARTTLS</span></dd>
+    <dt>发信 SMTP</dt><dd><code>{{.D.Hostname}}</code><span class="muted">端口</span><code>465</code><span class="muted">SSL/TLS，或</span><code>587</code><span class="muted">STARTTLS</span></dd>
+  </dl>
+</section>
+
+<section class="card">
+  <div class="card-head"><div><h2>发信身份</h2></div></div>
+  <form method="post" action="/settings/account" class="form">
+    <div class="fields">
+      <label>显示名称<input name="display_name" value="{{.User.DisplayName}}"></label>
+      <label>默认发件地址<input name="default_address" value="{{.User.DefaultAddress}}" required spellcheck="false">
+        <span class="help">在邮件客户端里把账户的邮箱地址填成这个。</span></label>
+    </div>
     <label class="check"><input type="checkbox" name="rewrite_reply_from" value="1" {{if .User.RewriteReplyFrom}}checked{{end}}>
-      回复时自动改用「对方来信的收件地址」发出</label>
-    <p class="hint">邮件客户端只认识一个默认地址。开启后，当你用默认地址回复一封发到 <code>其他地址@你的域名</code> 的信时，服务器会把发件人改成那个地址，对方看到的始终是他写信的那个地址。如果你在客户端里手动选了别的发件地址，则不会改动。</p>
-    <button class="btn primary">保存</button>
+      <span>回复时自动改用「对方来信的收件地址」发出
+        <span class="help">邮件客户端只认识一个默认地址。开启后，当你用默认地址回复一封发到 <code>其他地址@你的域名</code> 的信时，服务器会把发件人改成那个地址，对方看到的始终是他写信的那个地址。在客户端里手动选了别的发件地址时不会改动。</span></span></label>
+    <div class="form-actions"><button class="btn primary">保存</button></div>
   </form>
 </section>
 
 <section class="card">
-  <h2>网页登录</h2>
+  <div class="card-head"><div><h2>网页登录</h2></div></div>
   {{if .D.OIDC}}
-    {{if .D.Linked}}
-    <p>已绑定 {{.D.OIDCName}} 账号。</p>
-    <form method="post" action="/settings/oidc-unlink"><button class="btn">解除绑定</button></form>
-    {{else}}
-    <p><a class="btn" href="/auth/oidc/start?link=1">绑定我的 {{.D.OIDCName}} 账号</a></p>
-    {{end}}
+  <div class="notice{{if .D.Linked}} ok{{end}}">
+    <i class="ico i-{{if .D.Linked}}circle-check{{else}}lock{{end}}"></i>
+    <span>{{if .D.Linked}}已绑定 {{.D.OIDCName}} 账号，可以用它登录网页端。{{else}}还没有绑定 {{.D.OIDCName}} 账号。{{end}}</span>
+    {{if .D.Linked}}<form method="post" action="/settings/oidc-unlink"><button class="btn sm">解除绑定</button></form>
+    {{else}}<a class="btn sm" href="/auth/oidc/start?link=1">绑定</a>{{end}}
+  </div>
   {{end}}
   {{if .D.Local}}
-  <form method="post" action="/settings/password" class="stack">
-    <h3>{{if .D.HasPassword}}修改密码{{else}}设置密码{{end}}</h3>
-    {{if .D.HasPassword}}<label>当前密码<input name="current" type="password" autocomplete="current-password" required></label>{{end}}
-    <label>新密码（至少 10 位）<input name="new" type="password" minlength="10" autocomplete="new-password" required></label>
-    <button class="btn">保存密码</button>
+  <form method="post" action="/settings/password" class="form">
+    <h3 class="subhead">{{if .D.HasPassword}}修改密码{{else}}设置密码{{end}}</h3>
+    <div class="fields">
+      {{if .D.HasPassword}}<label>当前密码<input name="current" type="password" autocomplete="current-password" required></label>{{end}}
+      <label>新密码<input name="new" type="password" minlength="10" autocomplete="new-password" required><span class="help">至少 10 位。</span></label>
+    </div>
+    <div class="form-actions"><button class="btn">保存密码</button></div>
   </form>
   {{end}}
 </section>

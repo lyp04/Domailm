@@ -1,55 +1,66 @@
 {{define "content"}}
-<header class="bar">
-  <a class="btn" href="/mail?box={{.D.Box}}">← {{boxLabel .D.Box}}</a>
-  <div class="actions">
-    <form method="post" action="/mail/action"><input type="hidden" name="id" value="{{.D.M.ID}}">
-      <button class="btn" name="action" value="unread">标为未读</button>
-      <button class="btn" name="action" value="archive">归档</button>
-      {{if .D.InJunk}}<button class="btn" name="action" value="notjunk">不是垃圾邮件</button>
-      {{else}}<button class="btn" name="action" value="junk">垃圾邮件</button>{{end}}
-      <button class="btn danger" name="action" value="delete">{{if .D.InTrash}}彻底删除{{else}}删除{{end}}</button>
-    </form>
-    <a class="btn" href="/compose?forward={{.D.M.ID}}">转发</a>
-    <a class="btn" href="/compose?reply={{.D.M.ID}}&all=1">回复全部</a>
-    <a class="btn primary" href="/compose?reply={{.D.M.ID}}"><i class="ico i-reply"></i>回复</a>
-  </div>
-</header>
-<article class="card mail">
+<div class="msgbar">
+  <a class="btn ghost" href="/mail?box={{.D.Box}}" aria-label="返回{{boxLabel .D.Box}}"><i class="ico i-arrow-left"></i><span class="lbl">{{boxLabel .D.Box}}</span></a>
+  <span class="spacer"></span>
+  <form method="post" action="/mail/action"><input type="hidden" name="id" value="{{.D.M.ID}}">
+    <button class="btn icon" name="action" value="archive" title="归档" aria-label="归档"><i class="ico i-archive"></i></button>
+    {{if .D.InJunk}}<button class="btn" name="action" value="notjunk" title="不是垃圾邮件，移回收件箱" aria-label="不是垃圾邮件，移回收件箱"><i class="ico i-inbox"></i><span class="lbl">不是垃圾邮件</span></button>
+    {{else}}<button class="btn icon" name="action" value="junk" title="移到垃圾邮件" aria-label="移到垃圾邮件"><i class="ico i-junk"></i></button>{{end}}
+    <button class="btn icon" name="action" value="unread" title="标为未读" aria-label="标为未读"><i class="ico i-unread"></i></button>
+    <button class="btn icon danger" name="action" value="delete" title="{{if .D.InTrash}}彻底删除{{else}}删除{{end}}" aria-label="{{if .D.InTrash}}彻底删除{{else}}删除{{end}}"{{if .D.InTrash}} data-confirm="彻底删除这封邮件？此操作无法撤销。"{{end}}><i class="ico i-trash"></i></button>
+  </form>
+  <span class="btngroup">
+    <a class="btn" href="/compose?reply={{.D.M.ID}}" title="回复"><i class="ico i-reply"></i><span class="lbl">回复</span></a>
+    <a class="btn" href="/compose?reply={{.D.M.ID}}&all=1" title="回复全部"><i class="ico i-reply-all"></i><span class="lbl">回复全部</span></a>
+    <a class="btn" href="/compose?forward={{.D.M.ID}}" title="转发"><i class="ico i-forward"></i><span class="lbl">转发</span></a>
+  </span>
+</div>
+
+<article class="msg">
   <h1>{{if .D.M.Subject}}{{.D.M.Subject}}{{else}}（无主题）{{end}}</h1>
-  <div class="sender">
-    <span class="avatar big">{{initial .D.M.FromName .D.M.FromAddr}}</span>
-    <div class="who2">
-      <strong>{{if .D.M.FromName}}{{.D.M.FromName}}{{else}}{{.D.M.FromAddr}}{{end}}</strong>{{if .D.M.FromName}} <span class="addr">{{.D.M.FromAddr}}</span>{{end}}
-      <div>发给 {{.D.To}}{{if .D.Cc}} · 抄送 {{.D.Cc}}{{end}}</div>
-    </div>
-    <time>{{fullTime .D.M.Date}}</time>
-  </div>
-  {{if or .D.M.RcptTo .D.M.Auth .D.M.AIReason (categoryLabel .D.M.Category)}}
+
   {{if .D.Check.Status}}
-  <div class="notice k-{{.D.Check.Status}}">
-    <span class="tag k-{{.D.Check.Status}}">{{.D.Check.Label}}</span>
-    <span>{{if eq .D.Check.Status "unverified"}}这封信自称来自 <span class="addr">{{.D.Check.Domain}}</span>，但没有通过发件验证，可能是冒充。
+  <div class="notice {{if eq .D.Check.Status "unverified"}}warn{{else}}bad{{end}}">
+    <i class="ico i-alert-tri"></i>
+    <span><span class="flag k-{{.D.Check.Status}}">{{.D.Check.Label}}</span>&ensp;{{if eq .D.Check.Status "unverified"}}这封信自称来自 <span class="addr">{{.D.Check.Domain}}</span>，但没有通过发件验证，可能是冒充。
       {{else}}<span class="addr">{{.D.M.RcptTo}}</span> {{if .D.Check.Expected}}的预期发件方是 {{range $i, $s := .D.Check.Expected}}{{if $i}}、{{end}}<span class="addr">{{$s.Domain}}</span>{{end}}{{else}}没有预期发件方{{end}}，这封来自 <span class="addr">{{.D.Check.Domain}}</span>{{if eq .D.Check.Status "leak"}}（已标记为泄露）{{else}}。这个地址可能被泄露或转给了第三方{{end}}。{{end}}
       <a href="/addresses/view?addr={{.D.M.RcptTo}}">查看这个地址</a></span>
   </div>
   {{end}}
-  <div class="facts">
-    {{if .D.M.RcptTo}}<span class="fact"><b>投递到</b>{{if .D.Tracked}}<a href="/addresses/view?addr={{.D.M.RcptTo}}"><code>{{.D.M.RcptTo}}</code></a>{{else}}<code>{{.D.M.RcptTo}}</code>{{end}}<span class="muted">回复时默认用这个地址发出</span></span>{{end}}
-    {{if .D.M.Auth}}<span class="fact"><b>发件验证</b><code>{{.D.M.Auth}}</code></span>{{end}}
-    {{if or .D.M.AIReason (categoryLabel .D.M.Category)}}<span class="fact"><b>AI 分类</b>{{if categoryLabel .D.M.Category}}<span class="tag c-{{.D.M.Category}}">{{categoryLabel .D.M.Category}}</span>{{end}}<span>{{.D.M.AIReason}}</span></span>{{end}}
+
+  <div class="sender">
+    <span class="avatar lg accent">{{initial .D.M.FromName .D.M.FromAddr}}</span>
+    <div class="who">
+      <div class="name"><strong>{{if .D.M.FromName}}{{.D.M.FromName}}{{else if .D.M.FromAddr}}{{.D.M.FromAddr}}{{else}}（无发件人）{{end}}</strong>{{if .D.M.FromName}}<span class="addr">{{.D.M.FromAddr}}</span>{{end}}</div>
+      <div class="to">发给 {{.D.To}}{{if .D.Cc}} · 抄送 {{.D.Cc}}{{end}}</div>
+    </div>
+    <time>{{fullTime .D.M.Date}}</time>
   </div>
+
+  {{if or .D.M.RcptTo .D.M.Auth .D.M.Spam .D.M.AIReason (categoryLabel .D.M.Category)}}
+  <dl class="facts">
+    {{if .D.M.RcptTo}}<dt>投递到</dt><dd>{{if .D.Tracked}}<a href="/addresses/view?addr={{.D.M.RcptTo}}"><code>{{.D.M.RcptTo}}</code></a>{{else}}<code>{{.D.M.RcptTo}}</code>{{end}}<span class="muted">回复时默认用这个地址发出</span></dd>{{end}}
+    {{if .D.M.Auth}}<dt>发件验证</dt><dd><code>{{.D.M.Auth}}</code></dd>{{end}}
+    {{if .D.M.Spam}}<dt>垃圾评分</dt><dd><code>{{.D.M.Spam}}</code></dd>{{end}}
+    {{if or .D.M.AIReason (categoryLabel .D.M.Category)}}<dt>AI 分类</dt><dd>{{if categoryLabel .D.M.Category}}<span class="tag c-{{.D.M.Category}}">{{categoryLabel .D.M.Category}}</span>{{end}}<span>{{.D.M.AIReason}}</span></dd>{{end}}
+  </dl>
   {{end}}
+
   {{if .D.Attachments}}
   <div class="atts">
-    {{range .D.Attachments}}<a class="btn" href="/mail/attachment?id={{$.D.M.ID}}&n={{.Index}}"><i class="ico i-folder"></i>{{.Filename}} <span class="muted">{{size (len .Data)}}</span></a>{{end}}
+    {{range .D.Attachments}}<a class="att" href="/mail/attachment?id={{$.D.M.ID}}&n={{.Index}}" title="下载 {{.Filename}}"><span class="ico-box"><i class="ico i-paperclip"></i></span><span class="name">{{.Filename}}</span><span class="size">{{size .Size}}</span></a>{{end}}
   </div>
   {{end}}
-  {{if .D.HasHTML}}
-  <p class="viewopts">为防追踪，远程图片未加载。<a href="/mail/view?id={{.D.M.ID}}&plain=1">查看纯文本</a> · <a href="/mail/raw?id={{.D.M.ID}}" target="_blank">原文</a></p>
-  <iframe class="htmlmail" sandbox="allow-popups allow-popups-to-escape-sandbox" src="/mail/html?id={{.D.M.ID}}" title="邮件正文"></iframe>
-  {{else}}
-  <pre class="body">{{.D.Text}}</pre>
-  <p class="viewopts">{{if .D.CanHTML}}<a href="/mail/view?id={{.D.M.ID}}">查看 HTML 版本</a> · {{end}}<a href="/mail/raw?id={{.D.M.ID}}" target="_blank">原文</a></p>
-  {{end}}
+
+  <div class="mailbody">
+    {{if .D.HasHTML}}
+    <div class="viewopts"><i class="ico i-shield"></i><span>为防追踪，远程图片未加载。</span><a href="/mail/view?id={{.D.M.ID}}&plain=1">查看纯文本</a><a href="/mail/raw?id={{.D.M.ID}}" target="_blank" rel="noopener">查看原文</a></div>
+    <iframe class="htmlmail" sandbox="allow-popups allow-popups-to-escape-sandbox" src="/mail/html?id={{.D.M.ID}}" title="邮件正文"></iframe>
+    {{else}}
+    <pre class="body">{{.D.Text}}</pre>
+    {{if .D.Truncated}}<div class="notice info"><i class="ico i-info"></i><span>正文太长，只显示了开头部分。完整内容请<a href="/mail/raw?id={{.D.M.ID}}" target="_blank" rel="noopener">查看原文</a>。</span></div>{{end}}
+    <div class="viewopts">{{if .D.CanHTML}}<a href="/mail/view?id={{.D.M.ID}}">查看 HTML 版本</a>{{end}}<a href="/mail/raw?id={{.D.M.ID}}" target="_blank" rel="noopener">查看原文</a></div>
+    {{end}}
+  </div>
 </article>
 {{end}}

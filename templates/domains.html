@@ -1,23 +1,33 @@
 {{define "content"}}
-<header class="bar"><h1>域名与 DNS</h1></header>
-<section class="card">
-  <table class="grid">
-    <thead><tr><th>域名</th><th>子域</th><th>DKIM 选择器</th><th></th></tr></thead>
+<header class="page-head">
+  <div class="titles">
+    <h1>域名与 DNS</h1>
+    <p class="sub">这台服务器负责收发的域名。点进一个域名可以逐条检查它需要的 DNS 记录。</p>
+  </div>
+</header>
+
+<section class="card flush">
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>域名</th><th>子域</th><th class="hide-sm">DKIM 选择器</th><th class="end"><span class="sr-only">操作</span></th></tr></thead>
     <tbody>
     {{range .D.Domains}}
-    <tr><td><a href="/admin/domains/{{.ID}}"><strong>{{.Name}}</strong></a></td>
-      <td>{{if .IncludeSubdomains}}全部接收{{else}}仅按规则{{end}}</td><td><code>{{.DKIMSelector}}</code></td>
-      <td class="end"><a class="btn small" href="/admin/domains/{{.ID}}">检查 DNS</a></td></tr>
-    {{else}}<tr><td colspan="4" class="muted">还没有域名。</td></tr>{{end}}
+    <tr><td><strong><a href="/admin/domains/{{.ID}}">{{.Name}}</a></strong></td>
+      <td>{{if .IncludeSubdomains}}<span class="pill info">全部接收</span>{{else}}<span class="pill">仅按规则</span>{{end}}</td>
+      <td class="hide-sm"><code>{{.DKIMSelector}}</code></td>
+      <td class="end"><a class="btn sm" href="/admin/domains/{{.ID}}">检查 DNS<i class="ico i-chevron-right"></i></a></td></tr>
+    {{else}}<tr><td colspan="4" class="empty-row">还没有域名。</td></tr>{{end}}
     </tbody>
   </table>
+  </div>
 </section>
+
 <section class="card">
-  <h2>添加域名</h2>
-  <form method="post" action="/admin/domains" class="stack">
-    <label>域名<input name="name" placeholder="example.com" required></label>
-    <label class="check"><input type="checkbox" name="include_subdomains" value="1" checked> 同时接收所有子域的邮件</label>
-    <button class="btn primary">添加并检查 DNS</button>
+  <div class="card-head"><div><h2>添加域名</h2><p>添加后会生成 DKIM 密钥，并列出需要的 DNS 记录。</p></div></div>
+  <form method="post" action="/admin/domains" class="form">
+    <label>域名<input name="name" placeholder="example.com" required spellcheck="false"></label>
+    <label class="check"><input type="checkbox" name="include_subdomains" value="1" checked><span>同时接收所有子域的邮件</span></label>
+    <div class="form-actions"><button class="btn primary"><i class="ico i-plus"></i>添加并检查 DNS</button></div>
   </form>
 </section>
 {{end}}
