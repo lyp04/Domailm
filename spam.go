@@ -113,7 +113,6 @@ type connInfo struct {
 }
 
 type connCheck struct {
-	once sync.Once
 	done chan struct{}
 	info connInfo
 }

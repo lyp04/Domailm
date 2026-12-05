@@ -50,6 +50,9 @@ CONDSTORE and QRESYNC options and data. Only the server lacked support.
   `LIST ... RETURN (STATUS (...))`.
 - **expunge.go, move.go**: `ExpungeWriter.WriteVanished` and `MoveWriter.WriteVanished`.
 - **message.go**: keyed struct literals for go-message types, so that `go vet` passes.
+- **search.go, server.go**: staticcheck clean-ups. `strings.Title` is replaced by an
+  equivalent ASCII helper; the deprecated `net.Error.Temporary` call in the accept loop is
+  kept (it is how accept reports retryable errors) with a `//lint:ignore` comment.
   No change in behaviour.
 - **condstore_test.go** (new): parser tests for the additions above.
 

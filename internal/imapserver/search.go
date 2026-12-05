@@ -272,7 +272,7 @@ func readSearchKeyWithAtom(criteria *imap.SearchCriteria, dec *imapwire.Decoder,
 			return dec.Err()
 		}
 		criteria.Header = append(criteria.Header, imap.SearchCriteriaHeaderField{
-			Key:   strings.Title(strings.ToLower(key)),
+			Key:   titleASCII(key),
 			Value: value,
 		})
 	case "HEADER":
@@ -399,5 +399,15 @@ func readSearchKeyWithAtom(criteria *imap.SearchCriteria, dec *imapwire.Decoder,
 }
 
 func searchKeyFlag(key string) imap.Flag {
-	return imap.Flag("\\" + strings.Title(strings.ToLower(key)))
+	return imap.Flag("\\" + titleASCII(key))
+}
+
+// titleASCII turns a search key such as "FROM" or "SEEN" into "From" / "Seen". It
+// replaces the deprecated strings.Title, which gave the same result for these
+// single-word ASCII keys.
+func titleASCII(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + strings.ToLower(s[1:])
 }

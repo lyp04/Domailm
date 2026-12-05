@@ -130,6 +130,10 @@ func (s *Server) Serve(ln net.Listener) error {
 	var delay time.Duration
 	for {
 		conn, err := ln.Accept()
+		// As in net/http: Temporary is deprecated in general, but it is still how
+		// accept reports conditions worth retrying, such as running out of file
+		// descriptors, instead of shutting the listener down.
+		//lint:ignore SA1019 see above
 		if ne, ok := err.(net.Error); ok && ne.Temporary() {
 			if delay == 0 {
 				delay = 5 * time.Millisecond
