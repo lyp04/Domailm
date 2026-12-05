@@ -256,6 +256,75 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 		})
 	}
 
+	// MTA-STS: published only when switched on in the system settings.
+	if id := a.ownSTSID(); id != "" {
+		add(func() DNSRecord {
+			name := "mta-sts." + d.Name
+			r := DNSRecord{Purpose: "MTA-STS：发布强制 TLS 策略的网址（需要 HTTPS 证书，-autocert 会自动申请）", Type: "CNAME",
+				Host: "mta-sts", FQDN: name, Value: host + "."}
+			addrs, err := res.LookupHost(ctx, name)
+			if err != nil {
+				return fail(r, err)
+			}
+			mine, _ := res.LookupHost(ctx, host)
+			r.Found = addrs
+			for _, x := range addrs {
+				for _, y := range mine {
+					if x == y {
+						r.Status = "ok"
+					}
+				}
+			}
+			if r.Status == "" {
+				r.Status, r.Note = "wrong", "mta-sts 子域没有指向本机"
+			}
+			return r
+		})
+		add(func() DNSRecord {
+			name := "_mta-sts." + d.Name
+			r := DNSRecord{Purpose: "MTA-STS：策略版本号，策略变化时要同步更新", Type: "TXT", Host: "_mta-sts", FQDN: name,
+				Value: "v=STSv1; id=" + id}
+			txts, err := res.LookupTXT(ctx, name)
+			if err != nil {
+				return fail(r, err)
+			}
+			for _, t := range txts {
+				if strings.HasPrefix(t, "v=STSv1") {
+					r.Found = append(r.Found, t)
+					if strings.Contains(strings.ReplaceAll(t, " ", ""), "id="+id) {
+						r.Status = "ok"
+					}
+				}
+			}
+			if r.Status == "" {
+				r.Status = "missing"
+				if len(r.Found) > 0 {
+					r.Status, r.Note = "wrong", "id 与当前策略不一致，发信方会继续使用旧策略"
+				}
+			}
+			return r
+		})
+	}
+	add(func() DNSRecord {
+		name := "_smtp._tls." + d.Name
+		r := DNSRecord{Purpose: "可选：接收其他服务器发来的 TLS 投递报告 (TLS-RPT)", Type: "TXT", Host: "_smtp._tls", FQDN: name,
+			Value: "v=TLSRPTv1; rua=mailto:postmaster@" + d.Name, Optional: true}
+		txts, err := res.LookupTXT(ctx, name)
+		if err != nil {
+			return fail(r, err)
+		}
+		for _, t := range txts {
+			if strings.HasPrefix(t, "v=TLSRPTv1") {
+				r.Found = append(r.Found, t)
+				r.Status = "ok"
+			}
+		}
+		if r.Status == "" {
+			r.Status = "missing"
+		}
+		return r
+	})
+
 	if d.IncludeSubdomains {
 		mxCheck(wild, "*", "子域收信：任意子域的来信都投到本机")
 		spfCheck(wild, "*", "子域发信：任意子域的 SPF")

@@ -1,513 +1,788 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
-	"errors"
+	"crypto/tls"
 	"fmt"
-	"io"
 	"log"
+	"math"
+	"net"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/emersion/go-imap"
-	"github.com/emersion/go-imap/backend"
-	"github.com/emersion/go-imap/backend/backendutil"
-	"github.com/emersion/go-imap/server"
-	"github.com/emersion/go-message"
-	"github.com/emersion/go-message/textproto"
+	"github.com/emersion/go-imap/v2"
+
+	"github.com/lyp04/domailm/internal/imapserver"
 )
 
-func (a *App) startIMAP(errc chan<- error) {
-	newServer := func(addr string) *server.Server {
-		s := server.New(a.imap)
-		s.Addr = addr
-		s.TLSConfig = a.tls.Config()
-		s.AutoLogout = 30 * time.Minute
-		s.MaxLiteralSize = maxMessageBytes
-		s.ErrorLog = log.New(io.Discard, "", 0)
-		s.Enable(specialUseExt{})
-		return s
-	}
-	plain, secure := newServer(a.cfg.IMAPAddr), newServer(a.cfg.IMAPSAddr)
-	go func() { errc <- fmt.Errorf("IMAP %s: %w", plain.Addr, plain.ListenAndServe()) }()
-	go func() { errc <- fmt.Errorf("IMAPS %s: %w", secure.Addr, secure.ListenAndServeTLS()) }()
+// The IMAP server is go-imap v2's server (vendored in internal/imapserver with
+// CONDSTORE/QRESYNC added) over the mail store. Each connection keeps its own view of
+// the selected mailbox (UIDs in order, so index+1 is the sequence number) and finds out
+// what changed from the database: new UIDs, mod-sequences above the last one it saw and
+// expunge tombstones. Notify only wakes IDLE sessions early; every command also checks.
+
+// imapServer serves IMAP for an App.
+type imapServer struct {
+	app *App
+
+	once sync.Once
+	srv  *imapserver.Server
+
+	mu       sync.Mutex
+	watchers map[int64]map[*imapSession]struct{} // mailbox ID → sessions that selected it
 }
 
-// specialUseExt advertises SPECIAL-USE so clients map Sent/Junk/Trash to the right folders.
-type specialUseExt struct{}
+func newIMAPServer(a *App) *imapServer {
+	return &imapServer{app: a, watchers: map[int64]map[*imapSession]struct{}{}}
+}
 
-func (specialUseExt) Capabilities(c server.Conn) []string {
-	if c.Context().State&imap.AuthenticatedState != 0 {
-		return []string{"SPECIAL-USE"}
+var imapListenerLimits = listenerLimits{
+	perIP:   20,
+	global:  1000,
+	tooMany: "* BYE Too many connections from your address\r\n",
+	banned:  "* BYE Your address is blocked\r\n",
+}
+
+func (a *App) startIMAP(errc chan<- error) {
+	listen := func(addr string, implicitTLS bool) {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			errc <- fmt.Errorf("IMAP %s: %w", addr, err)
+			return
+		}
+		ln = a.guard.Listener(ln, imapListenerLimits)
+		if implicitTLS {
+			ln = tls.NewListener(ln, a.tls.Config())
+		}
+		errc <- fmt.Errorf("IMAP %s: %w", addr, a.imap.serve(ln))
+	}
+	go listen(a.cfg.IMAPAddr, false)
+	go listen(a.cfg.IMAPSAddr, true)
+}
+
+// serve accepts IMAP connections on ln until it is closed. A *tls.Conn listener gives
+// implicit TLS; otherwise clients must use STARTTLS before they can log in.
+func (s *imapServer) serve(ln net.Listener) error {
+	return s.server().Serve(ln)
+}
+
+func (s *imapServer) server() *imapserver.Server {
+	// Built on first use: the TLS manager does not exist yet when newIMAPServer runs.
+	s.once.Do(func() {
+		s.srv = imapserver.New(&imapserver.Options{
+			NewSession: func(c *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+				return &imapSession{srv: s, app: s.app, conn: c, wake: make(chan struct{}, 1)}, nil, nil
+			},
+			Caps: imap.CapSet{
+				imap.CapIMAP4rev1:    {},
+				imap.CapUIDPlus:      {},
+				imap.CapMove:         {},
+				imap.CapSpecialUse:   {},
+				imap.CapCondStore:    {},
+				imap.CapQResync:      {},
+				imap.CapNamespace:    {},
+				imap.CapESearch:      {},
+				imap.CapListExtended: {},
+				imap.CapListStatus:   {},
+				imap.CapChildren:     {},
+				imap.CapStatusSize:   {},
+			},
+			TLSConfig: s.app.tls.Config(),
+			Logger:    imapLogger{},
+		})
+	})
+	return s.srv
+}
+
+// imapLogger drops the per-connection noise (clients that disconnect, time out or fail
+// the TLS handshake) and keeps what points at a bug.
+type imapLogger struct{}
+
+func (imapLogger) Printf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if strings.HasPrefix(msg, "failed to read command") || strings.HasPrefix(msg, "failed to write greeting") {
+		return
+	}
+	log.Printf("imap: %s", msg)
+}
+
+// Notify tells sessions that have a mailbox selected that it changed: messages were
+// added, flagged or removed. Sessions in IDLE report the change at once; the others do
+// at their next command.
+func (s *imapServer) Notify(mailboxID int64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for sess := range s.watchers[mailboxID] {
+		select {
+		case sess.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *imapServer) watch(mailboxID int64, sess *imapSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watchers[mailboxID] == nil {
+		s.watchers[mailboxID] = map[*imapSession]struct{}{}
+	}
+	s.watchers[mailboxID][sess] = struct{}{}
+}
+
+func (s *imapServer) unwatch(mailboxID int64, sess *imapSession) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.watchers[mailboxID], sess)
+	if len(s.watchers[mailboxID]) == 0 {
+		delete(s.watchers, mailboxID)
+	}
+}
+
+// specialUse maps the standard folders to their RFC 6154 attributes, so that clients
+// file sent mail, drafts, junk and deleted mail in the right place.
+var specialUse = map[string]imap.MailboxAttr{
+	"Sent":    imap.MailboxAttrSent,
+	"Drafts":  imap.MailboxAttrDrafts,
+	"Junk":    imap.MailboxAttrJunk,
+	"Trash":   imap.MailboxAttrTrash,
+	"Archive": imap.MailboxAttrArchive,
+}
+
+const imapDelim = '/'
+
+var (
+	imapMailboxFlags = []imap.Flag{imap.FlagSeen, imap.FlagAnswered, imap.FlagFlagged, imap.FlagDeleted, imap.FlagDraft,
+		imap.FlagForwarded, imap.FlagJunk, imap.FlagNotJunk}
+	imapPermanentFlags = append(append([]imap.Flag{}, imapMailboxFlags...), imap.FlagWildcard)
+)
+
+// ---------- session ----------
+
+type imapSession struct {
+	srv  *imapServer
+	app  *App
+	conn *imapserver.Conn
+	user *User
+
+	// Selected mailbox.
+	mb       *Mailbox
+	readOnly bool
+	view     []imapViewMsg // what the client knows, in UID order
+	gone     int           // entries of view marked gone
+	modSeq   uint64        // changes up to this mod-sequence are reflected in view
+	wake     chan struct{} // Notify
+}
+
+var (
+	_ imapserver.SessionIMAP4rev2   = (*imapSession)(nil)
+	_ imapserver.SessionQResync     = (*imapSession)(nil)
+	_ imapserver.SessionAppendLimit = (*imapSession)(nil)
+)
+
+func imapNo(code imap.ResponseCode, text string) error {
+	return &imap.Error{Type: imap.StatusResponseTypeNo, Code: code, Text: text}
+}
+
+var (
+	errIMAPNoMailbox = imapNo(imap.ResponseCodeNonExistent, "No such mailbox")
+	errIMAPReadOnly  = imapNo(imap.ResponseCodeCannot, "The mailbox is read-only (EXAMINE)")
+)
+
+func (s *imapSession) enabled(c imap.Cap) bool { return s.conn.EnabledCaps().Has(c) }
+
+func (s *imapSession) Close() error {
+	return s.Unselect()
+}
+
+func (s *imapSession) Login(username, password string) error {
+	ip := addrIP(s.conn.NetConn().RemoteAddr())
+	if banned, _ := s.app.guard.Banned(ip); banned {
+		return imapNo(imap.ResponseCodeUnavailable, "Your address is blocked")
+	}
+	u, err := s.app.store.AuthAppPassword(username, password)
+	if err != nil {
+		return err
+	}
+	if u == nil {
+		s.app.guard.Offense(ip, "auth")
+		return imapserver.ErrAuthFailed
+	}
+	s.user = u
+	return nil
+}
+
+func (s *imapSession) AppendLimit() uint32 {
+	if n := s.app.cfg.MaxMessageBytes; n > 0 && n < math.MaxUint32 {
+		return uint32(n)
+	}
+	return math.MaxUint32
+}
+
+func (s *imapSession) Namespace() (*imap.NamespaceData, error) {
+	return &imap.NamespaceData{Personal: []imap.NamespaceDescriptor{{Prefix: "", Delim: imapDelim}}}, nil
+}
+
+func (s *imapSession) mailbox(name string) (*Mailbox, error) {
+	mb, err := s.app.store.MailboxByName(s.user.ID, name)
+	if err != nil {
+		return nil, err
+	}
+	if mb == nil {
+		return nil, errIMAPNoMailbox
+	}
+	return mb, nil
+}
+
+// ---------- mailboxes ----------
+
+// cleanMailboxName validates a mailbox name given by a client.
+func cleanMailboxName(name string) (string, error) {
+	name = strings.TrimSuffix(name, string(imapDelim))
+	bad := name == "" || strings.HasPrefix(name, string(imapDelim)) || strings.Contains(name, "//") ||
+		strings.ContainsAny(name, "*%") || strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f })
+	if bad {
+		return "", imapNo(imap.ResponseCodeCannot, "Invalid mailbox name")
+	}
+	return canonMailbox(name), nil
+}
+
+// ensureParents creates the superior names of a hierarchical name (RFC 3501 6.3.3).
+func (s *imapSession) ensureParents(name string) error {
+	for i := strings.IndexByte(name, imapDelim); i > 0; {
+		if _, err := s.app.store.EnsureMailbox(s.user.ID, name[:i]); err != nil {
+			return err
+		}
+		j := strings.IndexByte(name[i+1:], imapDelim)
+		if j < 0 {
+			break
+		}
+		i += 1 + j
 	}
 	return nil
 }
-func (specialUseExt) Command(string) server.HandlerFactory { return nil }
 
-var specialUse = map[string]string{
-	"Sent": imap.SentAttr, "Drafts": imap.DraftsAttr, "Junk": imap.JunkAttr,
-	"Trash": imap.TrashAttr, "Archive": imap.ArchiveAttr,
-}
-
-type imapBackend struct {
-	app     *App
-	updates chan backend.Update
-}
-
-func newIMAPBackend(app *App) *imapBackend {
-	return &imapBackend{app: app, updates: make(chan backend.Update, 256)}
-}
-
-func (b *imapBackend) Updates() <-chan backend.Update { return b.updates }
-
-func (b *imapBackend) push(u backend.Update) {
-	select {
-	case b.updates <- u:
-	default: // nobody is draining; clients will resync on their next command
-	}
-}
-
-func (b *imapBackend) Login(info *imap.ConnInfo, username, password string) (backend.User, error) {
-	ip := "unknown"
-	if info != nil && info.RemoteAddr != nil {
-		ip = strings.TrimSuffix(info.RemoteAddr.String(), ":"+portOf(info.RemoteAddr.String()))
-	}
-	if !b.app.limiter.Allow(ip) {
-		return nil, errors.New("too many failed logins, try again later")
-	}
-	u, err := b.app.store.AuthAppPassword(username, password)
+func (s *imapSession) Create(name string, options *imap.CreateOptions) error {
+	name, err := cleanMailboxName(name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if u == nil {
-		b.app.limiter.Fail(ip)
-		return nil, backend.ErrInvalidCredentials
+	if mb, err := s.app.store.MailboxByName(s.user.ID, name); err != nil {
+		return err
+	} else if mb != nil {
+		return imapNo(imap.ResponseCodeAlreadyExists, "Mailbox already exists")
 	}
-	return &imapUser{b: b, u: u}, nil
-}
-
-func portOf(addr string) string {
-	if i := strings.LastIndex(addr, ":"); i >= 0 {
-		return addr[i+1:]
+	if err := s.ensureParents(name); err != nil {
+		return err
 	}
-	return ""
-}
-
-// notifyNew tells connected clients that a mailbox has a new message.
-func (b *imapBackend) notifyNew(userID int64, mb *Mailbox) {
-	u, err := b.app.store.UserByID(userID)
-	if err != nil || u == nil {
-		return
-	}
-	st := imap.NewMailboxStatus(mb.Name, []imap.StatusItem{imap.StatusMessages})
-	st.Messages = uint32(b.app.store.Counts(mb.ID).Total)
-	b.push(&backend.MailboxUpdate{Update: backend.NewUpdate(u.Username, mb.Name), MailboxStatus: st})
-}
-
-// ---------- user ----------
-
-type imapUser struct {
-	b *imapBackend
-	u *User
-}
-
-func (u *imapUser) Username() string { return u.u.Username }
-func (u *imapUser) Logout() error    { return nil }
-
-func (u *imapUser) wrap(mb *Mailbox) *imapMailbox { return &imapMailbox{b: u.b, user: u.u, mb: mb} }
-
-func (u *imapUser) ListMailboxes(subscribed bool) ([]backend.Mailbox, error) {
-	mbs, err := u.b.app.store.Mailboxes(u.u.ID)
-	if err != nil {
-		return nil, err
-	}
-	var out []backend.Mailbox
-	for _, mb := range mbs {
-		if subscribed && !mb.Subscribed {
-			continue
-		}
-		out = append(out, u.wrap(mb))
-	}
-	return out, nil
-}
-
-func (u *imapUser) GetMailbox(name string) (backend.Mailbox, error) {
-	mb, err := u.b.app.store.MailboxByName(u.u.ID, name)
-	if err != nil {
-		return nil, err
-	}
-	if mb == nil {
-		return nil, backend.ErrNoSuchMailbox
-	}
-	return u.wrap(mb), nil
-}
-
-func (u *imapUser) CreateMailbox(name string) error {
-	name = strings.TrimSuffix(name, "/")
-	if name == "" {
-		return errors.New("invalid mailbox name")
-	}
-	if mb, _ := u.b.app.store.MailboxByName(u.u.ID, name); mb != nil {
-		return backend.ErrMailboxAlreadyExists
-	}
-	_, err := u.b.app.store.EnsureMailbox(u.u.ID, name)
+	_, err = s.app.store.EnsureMailbox(s.user.ID, name)
 	return err
 }
 
-func (u *imapUser) DeleteMailbox(name string) error {
+func (s *imapSession) Delete(name string) error {
 	if strings.EqualFold(name, "INBOX") {
-		return errors.New("cannot delete INBOX")
+		return imapNo(imap.ResponseCodeCannot, "INBOX cannot be deleted")
 	}
-	mb, err := u.b.app.store.MailboxByName(u.u.ID, name)
+	mb, err := s.mailbox(name)
 	if err != nil {
 		return err
 	}
-	if mb == nil {
-		return backend.ErrNoSuchMailbox
+	if err := s.app.store.DeleteMailbox(mb); err != nil {
+		return err
 	}
-	return u.b.app.store.DeleteMailbox(mb)
+	s.srv.Notify(mb.ID)
+	return nil
 }
 
-func (u *imapUser) RenameMailbox(existing, newName string) error {
-	if strings.EqualFold(existing, "INBOX") {
-		return errors.New("cannot rename INBOX")
+func (s *imapSession) Rename(oldName, newName string, options *imap.RenameOptions) error {
+	if strings.EqualFold(oldName, "INBOX") {
+		return imapNo(imap.ResponseCodeCannot, "Renaming INBOX is not supported")
 	}
-	mb, err := u.b.app.store.MailboxByName(u.u.ID, existing)
+	newName, err := cleanMailboxName(newName)
 	if err != nil {
 		return err
 	}
-	if mb == nil {
-		return backend.ErrNoSuchMailbox
+	mb, err := s.mailbox(oldName)
+	if err != nil {
+		return err
 	}
-	if other, _ := u.b.app.store.MailboxByName(u.u.ID, newName); other != nil {
-		return backend.ErrMailboxAlreadyExists
+	all, err := s.app.store.Mailboxes(s.user.ID)
+	if err != nil {
+		return err
 	}
-	return u.b.app.store.RenameMailbox(mb, newName)
+	// Inferior names move along (RFC 3501 6.3.5).
+	prefix := mb.Name + string(imapDelim)
+	renames := map[*Mailbox]string{mb: newName}
+	taken := map[string]bool{}
+	for _, m := range all {
+		taken[m.Name] = true
+		if strings.HasPrefix(m.Name, prefix) {
+			renames[m] = newName + string(imapDelim) + strings.TrimPrefix(m.Name, prefix)
+		}
+	}
+	if newName == mb.Name || strings.HasPrefix(newName, prefix) {
+		return imapNo(imap.ResponseCodeCannot, "Cannot rename a mailbox into itself")
+	}
+	for _, to := range renames {
+		if taken[to] {
+			return imapNo(imap.ResponseCodeAlreadyExists, "Mailbox already exists")
+		}
+	}
+	if err := s.ensureParents(newName); err != nil {
+		return err
+	}
+	for m, to := range renames {
+		if err := s.app.store.RenameMailbox(m, to); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// ---------- mailbox ----------
+func (s *imapSession) Subscribe(name string) error   { return s.setSubscribed(name, true) }
+func (s *imapSession) Unsubscribe(name string) error { return s.setSubscribed(name, false) }
 
-type imapMailbox struct {
-	b    *imapBackend
-	user *User
-	mb   *Mailbox
+func (s *imapSession) setSubscribed(name string, v bool) error {
+	mb, err := s.mailbox(name)
+	if err != nil {
+		return err
+	}
+	return s.app.store.SetSubscribed(mb, v)
 }
 
-func (m *imapMailbox) Name() string { return m.mb.Name }
-
-func (m *imapMailbox) Info() (*imap.MailboxInfo, error) {
-	info := &imap.MailboxInfo{Delimiter: "/", Name: m.mb.Name}
-	if attr, ok := specialUse[m.mb.Name]; ok {
-		info.Attributes = []string{attr}
+func (s *imapSession) List(w *imapserver.ListWriter, ref string, patterns []string, options *imap.ListOptions) error {
+	if len(patterns) == 0 {
+		// LIST "" "": the hierarchy delimiter and root name.
+		return w.WriteList(&imap.ListData{Attrs: []imap.MailboxAttr{imap.MailboxAttrNoSelect}, Delim: imapDelim})
 	}
-	return info, nil
+	mbs, err := s.app.store.Mailboxes(s.user.ID)
+	if err != nil {
+		return err
+	}
+	byName := map[string]*Mailbox{}
+	hasChildren := map[string]bool{}
+	subscribedChild := map[string]bool{}
+	names := []string{}
+	for _, mb := range mbs {
+		if _, ok := byName[mb.Name]; !ok {
+			names = append(names, mb.Name)
+		}
+		byName[mb.Name] = mb
+	}
+	for _, mb := range mbs {
+		// Parents that do not exist themselves are listed as \Noselect.
+		for i := strings.LastIndexByte(mb.Name, imapDelim); i > 0; i = strings.LastIndexByte(mb.Name[:i], imapDelim) {
+			parent := mb.Name[:i]
+			hasChildren[parent] = true
+			if mb.Subscribed {
+				subscribedChild[parent] = true
+			}
+			if _, ok := byName[parent]; !ok {
+				byName[parent] = nil
+				names = append(names, parent)
+			}
+		}
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if (names[i] == "INBOX") != (names[j] == "INBOX") {
+			return names[i] == "INBOX"
+		}
+		return names[i] < names[j]
+	})
+	for i, p := range patterns {
+		// INBOX is case-insensitive.
+		if len(p) >= 5 && strings.EqualFold(p[:5], "INBOX") && (len(p) == 5 || p[5] == imapDelim) {
+			patterns[i] = "INBOX" + p[5:]
+		}
+	}
+	for _, name := range names {
+		matched := false
+		for _, p := range patterns {
+			if imapserver.MatchList(name, imapDelim, ref, p) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		mb := byName[name]
+		selected := true
+		if options.SelectSubscribed && (mb == nil || !mb.Subscribed) {
+			selected = false
+		}
+		if options.SelectSpecialUse && (mb == nil || specialUse[name] == "") {
+			selected = false
+		}
+		var childInfo *imap.ListDataChildInfo
+		if options.SelectRecursiveMatch && subscribedChild[name] {
+			childInfo = &imap.ListDataChildInfo{Subscribed: true}
+		}
+		if !selected && childInfo == nil {
+			continue
+		}
+		data := &imap.ListData{Delim: imapDelim, Mailbox: name, ChildInfo: childInfo}
+		if mb == nil {
+			data.Attrs = append(data.Attrs, imap.MailboxAttrNoSelect)
+		}
+		if hasChildren[name] {
+			data.Attrs = append(data.Attrs, imap.MailboxAttrHasChildren)
+		} else {
+			data.Attrs = append(data.Attrs, imap.MailboxAttrHasNoChildren)
+		}
+		if attr := specialUse[name]; attr != "" && mb != nil {
+			data.Attrs = append(data.Attrs, attr)
+		}
+		if mb != nil && mb.Subscribed && (options.ReturnSubscribed || options.SelectSubscribed) {
+			data.Attrs = append(data.Attrs, imap.MailboxAttrSubscribed)
+		}
+		if options.ReturnStatus != nil && mb != nil && selected {
+			data.Status = s.statusOf(mb, options.ReturnStatus)
+		}
+		if err := w.WriteList(data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (m *imapMailbox) Status(items []imap.StatusItem) (*imap.MailboxStatus, error) {
-	mb, err := m.b.app.store.MailboxByID(m.mb.ID)
-	if err != nil || mb == nil {
-		return nil, backend.ErrNoSuchMailbox
-	}
-	m.mb = mb
-	msgs, err := m.b.app.store.MessagesByUID(mb.ID)
+func (s *imapSession) Status(name string, options *imap.StatusOptions) (*imap.StatusData, error) {
+	mb, err := s.mailbox(name)
 	if err != nil {
 		return nil, err
 	}
-	st := imap.NewMailboxStatus(mb.Name, items)
-	st.Flags = []string{imap.SeenFlag, imap.AnsweredFlag, imap.FlaggedFlag, imap.DeletedFlag, imap.DraftFlag, "$Forwarded", "$Junk", "$NotJunk"}
-	st.PermanentFlags = append(append([]string{}, st.Flags...), `\*`)
-	for _, item := range items {
-		switch item {
-		case imap.StatusMessages:
-			st.Messages = uint32(len(msgs))
-		case imap.StatusUidNext:
-			st.UidNext = mb.UIDNext
-		case imap.StatusUidValidity:
-			st.UidValidity = mb.UIDValidity
-		case imap.StatusRecent:
-			st.Recent = 0
-		case imap.StatusUnseen:
-			for _, msg := range msgs {
-				if !msg.HasFlag(imap.SeenFlag) {
-					st.Unseen++
+	return s.statusOf(mb, options), nil
+}
+
+func (s *imapSession) statusOf(mb *Mailbox, options *imap.StatusOptions) *imap.StatusData {
+	data := &imap.StatusData{Mailbox: mb.Name, UIDNext: imap.UID(mb.UIDNext), UIDValidity: mb.UIDValidity, HighestModSeq: mb.HighestModSeq}
+	if options.NumMessages || options.NumUnseen || options.Size {
+		c := s.app.store.Counts(mb.ID)
+		total, unseen := uint32(c.Total), uint32(c.Unseen)
+		data.NumMessages, data.NumUnseen, data.Size = &total, &unseen, &c.Size
+	}
+	if options.NumDeleted {
+		n := s.app.store.imapCountDeleted(mb.ID)
+		data.NumDeleted = &n
+	}
+	if options.NumRecent {
+		data.NumRecent = new(uint32)
+	}
+	if options.AppendLimit {
+		n := s.AppendLimit()
+		data.AppendLimit = &n
+	}
+	if options.DeletedStorage {
+		data.DeletedStorage = new(int64)
+	}
+	return data
+}
+
+// ---------- selected state ----------
+
+func (s *imapSession) Select(name string, options *imap.SelectOptions) (*imap.SelectData, error) {
+	s.Unselect()
+	mb, err := s.mailbox(name)
+	if err != nil {
+		return nil, err
+	}
+	// The mod-sequence is read before the list, so changes made in between are
+	// reported again rather than missed.
+	view, firstUnseen, err := s.app.store.imapView(mb.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.mb, s.view, s.gone, s.modSeq, s.readOnly = mb, view, 0, mb.HighestModSeq, options.ReadOnly
+	s.srv.watch(mb.ID, s)
+	uidNext := mb.UIDNext
+	if n := len(view); n > 0 && view[n-1].uid >= uidNext {
+		uidNext = view[n-1].uid + 1
+	}
+	return &imap.SelectData{
+		Flags:             imapMailboxFlags,
+		PermanentFlags:    imapPermanentFlags,
+		NumMessages:       uint32(len(view)),
+		FirstUnseenSeqNum: firstUnseen,
+		UIDNext:           imap.UID(uidNext),
+		UIDValidity:       mb.UIDValidity,
+		HighestModSeq:     mb.HighestModSeq,
+	}, nil
+}
+
+func (s *imapSession) Unselect() error {
+	if s.mb != nil {
+		s.srv.unwatch(s.mb.ID, s)
+	}
+	s.mb, s.view, s.gone, s.modSeq = nil, nil, 0, 0
+	return nil
+}
+
+func (s *imapSession) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
+	if s.mb == nil {
+		return nil
+	}
+	return s.sync(w, allowExpunge)
+}
+
+func (s *imapSession) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
+	if s.mb == nil {
+		return nil
+	}
+	// Changes made through Notify-aware paths arrive at once; the timer catches anything
+	// else (another server process on the same data directory, for example).
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		if err := s.sync(w, true); err != nil {
+			return err
+		}
+		select {
+		case <-stop:
+			return nil
+		case <-s.wake:
+		case <-t.C:
+		}
+	}
+}
+
+// index returns the position of uid in the view, or -1.
+func (s *imapSession) index(uid uint32) int {
+	i := sort.Search(len(s.view), func(i int) bool { return s.view[i].uid >= uid })
+	if i < len(s.view) && s.view[i].uid == uid {
+		return i
+	}
+	return -1
+}
+
+func (s *imapSession) maxUID() uint32 {
+	if len(s.view) == 0 {
+		return 0
+	}
+	return s.view[len(s.view)-1].uid
+}
+
+func (s *imapSession) markGone(i int) {
+	if !s.view[i].gone {
+		s.view[i].gone = true
+		s.gone++
+	}
+}
+
+// expungeWriter is what UpdateWriter, ExpungeWriter and MoveWriter have in common.
+type expungeWriter interface {
+	WriteExpunge(seqNum uint32) error
+	WriteVanished(uids imap.UIDSet) error
+}
+
+// flushGone tells the client about expunged messages and drops them from the view:
+// one VANISHED response once QRESYNC is enabled, otherwise EXPUNGE responses from the
+// highest sequence number down, so that each number is valid when it is read.
+func (s *imapSession) flushGone(w expungeWriter) error {
+	if s.gone == 0 {
+		return nil
+	}
+	if s.enabled(imap.CapQResync) {
+		var uids imap.UIDSet
+		for _, v := range s.view {
+			if v.gone {
+				uids.AddNum(imap.UID(v.uid))
+			}
+		}
+		if err := w.WriteVanished(uids); err != nil {
+			return err
+		}
+	} else {
+		for i := len(s.view) - 1; i >= 0; i-- {
+			if s.view[i].gone {
+				if err := w.WriteExpunge(uint32(i + 1)); err != nil {
+					return err
 				}
 			}
 		}
 	}
-	for i, msg := range msgs {
-		if !msg.HasFlag(imap.SeenFlag) {
-			st.UnseenSeqNum = uint32(i + 1)
-			break
+	keep := s.view[:0]
+	for _, v := range s.view {
+		if !v.gone {
+			keep = append(keep, v)
 		}
 	}
-	return st, nil
-}
-
-func (m *imapMailbox) SetSubscribed(v bool) error { return m.b.app.store.SetSubscribed(m.mb, v) }
-func (m *imapMailbox) Check() error               { return nil }
-
-// selectMsgs returns the messages matched by a sequence set, with their sequence numbers.
-func (m *imapMailbox) selectMsgs(uid bool, seqset *imap.SeqSet) (all []*Message, picked []int, err error) {
-	all, err = m.b.app.store.MessagesByUID(m.mb.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	// "*" means the highest number in use.
-	if len(all) > 0 {
-		max := uint32(len(all))
-		if uid {
-			max = all[len(all)-1].UID
-		}
-		for i := range seqset.Set {
-			if seqset.Set[i].Start == 0 {
-				seqset.Set[i].Start = max
-			}
-			if seqset.Set[i].Stop == 0 {
-				seqset.Set[i].Stop = max
-			}
-			if seqset.Set[i].Start > seqset.Set[i].Stop {
-				seqset.Set[i].Start, seqset.Set[i].Stop = seqset.Set[i].Stop, seqset.Set[i].Start
-			}
-		}
-	}
-	for i, msg := range all {
-		id := uint32(i + 1)
-		if uid {
-			id = msg.UID
-		}
-		if seqset.Contains(id) {
-			picked = append(picked, i)
-		}
-	}
-	return all, picked, nil
-}
-
-func (m *imapMailbox) fetch(msg *Message, seqNum uint32, items []imap.FetchItem) (*imap.Message, error) {
-	out := imap.NewMessage(seqNum, items)
-	var raw []byte
-	load := func() ([]byte, error) {
-		if raw == nil {
-			b, err := m.b.app.store.GetBlob(msg.BlobID)
-			if err != nil {
-				return nil, err
-			}
-			raw = b
-		}
-		return raw, nil
-	}
-	for _, item := range items {
-		switch item {
-		case imap.FetchEnvelope:
-			b, err := load()
-			if err != nil {
-				return nil, err
-			}
-			hdr, _ := textproto.ReadHeader(bufio.NewReader(bytes.NewReader(b)))
-			out.Envelope, _ = backendutil.FetchEnvelope(hdr)
-		case imap.FetchBody, imap.FetchBodyStructure:
-			b, err := load()
-			if err != nil {
-				return nil, err
-			}
-			br := bufio.NewReader(bytes.NewReader(b))
-			hdr, _ := textproto.ReadHeader(br)
-			out.BodyStructure, _ = backendutil.FetchBodyStructure(hdr, br, item == imap.FetchBodyStructure)
-		case imap.FetchFlags:
-			out.Flags = msg.Flags
-			if out.Flags == nil {
-				out.Flags = []string{}
-			}
-		case imap.FetchInternalDate:
-			out.InternalDate = msg.Date
-		case imap.FetchRFC822Size:
-			out.Size = uint32(msg.Size)
-		case imap.FetchUid:
-			out.Uid = msg.UID
-		default:
-			section, err := imap.ParseBodySectionName(item)
-			if err != nil {
-				break
-			}
-			b, err := load()
-			if err != nil {
-				return nil, err
-			}
-			br := bufio.NewReader(bytes.NewReader(b))
-			hdr, err := textproto.ReadHeader(br)
-			if err != nil {
-				return nil, err
-			}
-			l, _ := backendutil.FetchBodySection(hdr, br, section)
-			out.Body[section] = l
-			if !section.Peek && !msg.HasFlag(imap.SeenFlag) {
-				msg.Flags = append(msg.Flags, imap.SeenFlag)
-				m.b.app.store.SetFlags(msg.ID, msg.Flags)
-			}
-		}
-	}
-	return out, nil
-}
-
-func (m *imapMailbox) ListMessages(uid bool, seqset *imap.SeqSet, items []imap.FetchItem, ch chan<- *imap.Message) error {
-	defer close(ch)
-	all, picked, err := m.selectMsgs(uid, seqset)
-	if err != nil {
-		return err
-	}
-	for _, i := range picked {
-		fm, err := m.fetch(all[i], uint32(i+1), items)
-		if err != nil {
-			continue
-		}
-		ch <- fm
-	}
+	s.view, s.gone = keep, 0
 	return nil
 }
 
-func (m *imapMailbox) SearchMessages(uid bool, criteria *imap.SearchCriteria) ([]uint32, error) {
-	all, err := m.b.app.store.MessagesByUID(m.mb.ID)
+// sync brings the client up to date with the database: expunges (when allowed), then
+// new messages (EXISTS), then flag changes (FETCH, with MODSEQ under CONDSTORE).
+func (s *imapSession) sync(w *imapserver.UpdateWriter, allowExpunge bool) error {
+	mb, err := s.app.store.MailboxByID(s.mb.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var ids []uint32
-	for i, msg := range all {
-		seq := uint32(i + 1)
-		raw, err := m.b.app.store.GetBlob(msg.BlobID)
+	var changed []*Message
+	switch {
+	case mb == nil:
+		// Deleted under us: everything is gone.
+		for i := range s.view {
+			s.markGone(i)
+		}
+	case mb.HighestModSeq != s.modSeq:
+		s.mb = mb
+		// Read the changes before the tombstones: a message expunged in between then
+		// shows up as gone rather than as a change to a message the client never sees.
+		if changed, err = s.app.store.ChangedSince(mb.ID, s.modSeq); err != nil {
+			return err
+		}
+		uids, complete, err := s.app.store.ExpungedSince(mb, s.modSeq)
 		if err != nil {
-			continue
+			return err
 		}
-		e, _ := message.Read(bytes.NewReader(raw))
-		if e == nil {
-			continue
-		}
-		ok, err := backendutil.Match(e, seq, msg.UID, msg.Date, msg.Flags, criteria)
-		if err != nil || !ok {
-			continue
-		}
-		if uid {
-			ids = append(ids, msg.UID)
+		if !complete {
+			// The tombstones were pruned: compare with what exists.
+			if uids, err = s.app.store.imapUIDs(mb.ID); err != nil {
+				return err
+			}
+			exists := make(map[uint32]bool, len(uids))
+			for _, u := range uids {
+				exists[u] = true
+			}
+			for i, v := range s.view {
+				if !exists[v.uid] {
+					s.markGone(i)
+				}
+			}
 		} else {
-			ids = append(ids, seq)
+			for _, u := range uids {
+				if i := s.index(u); i >= 0 {
+					s.markGone(i)
+				}
+			}
 		}
+		s.modSeq = mb.HighestModSeq
 	}
-	return ids, nil
-}
 
-func (m *imapMailbox) CreateMessage(flags []string, date time.Time, body imap.Literal) error {
-	raw, err := io.ReadAll(body)
-	if err != nil {
-		return err
-	}
-	if date.IsZero() {
-		date = time.Now()
-	}
-	blob, err := m.b.app.store.PutBlob(raw)
-	if err != nil {
-		return err
-	}
-	h, _ := readHeader(raw)
-	name, addr := parseOneAddr(decodeHeader(h.Get("From")))
-	msg := &Message{Flags: flags, Date: date, Size: int64(len(raw)), BlobID: blob,
-		FromAddr: addr, FromName: name, Subject: decodeHeader(h.Get("Subject")), MessageID: cleanMsgID(h.Get("Message-Id"))}
-	if err := m.b.app.store.AddMessage(m.mb, msg); err != nil {
-		return err
-	}
-	m.b.notifyNew(m.user.ID, m.mb)
-	return nil
-}
-
-func (m *imapMailbox) UpdateMessagesFlags(uid bool, seqset *imap.SeqSet, op imap.FlagsOp, flags []string) error {
-	all, picked, err := m.selectMsgs(uid, seqset)
-	if err != nil {
-		return err
-	}
-	for _, i := range picked {
-		msg := all[i]
-		msg.Flags = backendutil.UpdateFlags(msg.Flags, op, flags)
-		if err := m.b.app.store.SetFlags(msg.ID, msg.Flags); err != nil {
+	if allowExpunge {
+		if err := s.flushGone(w); err != nil {
 			return err
 		}
-		upd := imap.NewMessage(uint32(i+1), []imap.FetchItem{imap.FetchFlags, imap.FetchUid})
-		upd.Flags, upd.Uid = msg.Flags, msg.UID
-		if upd.Flags == nil {
-			upd.Flags = []string{}
+	}
+
+	top := s.maxUID()
+	added := false
+	for _, m := range changed {
+		if m.UID > top {
+			s.view = append(s.view, imapViewMsg{uid: m.UID, modSeq: m.ModSeq})
+			added = true
 		}
-		m.b.push(&backend.MessageUpdate{Update: backend.NewUpdate(m.user.Username, m.mb.Name), Message: upd})
+	}
+	if added {
+		if err := w.WriteNumMessages(uint32(len(s.view))); err != nil {
+			return err
+		}
+	}
+	for _, m := range changed {
+		if m.UID > top {
+			continue
+		}
+		i := s.index(m.UID)
+		if i < 0 || s.view[i].gone || m.ModSeq <= s.view[i].modSeq {
+			continue
+		}
+		s.view[i].modSeq = m.ModSeq
+		if err := w.WriteMessageFlagsModSeq(uint32(i+1), imap.UID(m.UID), imapFlagList(m.Flags), m.ModSeq); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func (m *imapMailbox) CopyMessages(uid bool, seqset *imap.SeqSet, destName string) error {
-	dest, err := m.b.app.store.MailboxByName(m.user.ID, destName)
-	if err != nil {
-		return err
-	}
-	if dest == nil {
-		return backend.ErrNoSuchMailbox
-	}
-	all, picked, err := m.selectMsgs(uid, seqset)
-	if err != nil {
-		return err
-	}
-	for _, i := range picked {
-		if err := m.b.app.store.CopyMessage(all[i], dest); err != nil {
-			return err
+// resolve returns the view positions a sequence or UID set names, in order. Numbers
+// beyond the mailbox are ignored rather than refused.
+func (s *imapSession) resolve(numSet imap.NumSet) ([]int, error) {
+	n := len(s.view)
+	var out []int
+	switch set := numSet.(type) {
+	case imap.SeqSet:
+		for _, r := range set {
+			a, b := r.Start, r.Stop
+			if a == 0 {
+				a = uint32(n)
+			}
+			if b == 0 {
+				b = uint32(n)
+			}
+			if a > b {
+				a, b = b, a
+			}
+			a = max(a, 1)
+			b = min(b, uint32(n))
+			for i := a; i <= b && i != 0; i++ {
+				out = append(out, int(i-1))
+			}
+		}
+	case imap.UIDSet:
+		if imap.IsSearchRes(set) {
+			return nil, &imap.Error{Type: imap.StatusResponseTypeBad, Text: "SEARCHRES is not supported"}
+		}
+		top := s.maxUID()
+		for _, r := range set {
+			a, b := uint32(r.Start), uint32(r.Stop)
+			if a == 0 {
+				a = top
+			}
+			if b == 0 {
+				b = top
+			}
+			if a > b {
+				a, b = b, a
+			}
+			for i := sort.Search(n, func(i int) bool { return s.view[i].uid >= a }); i < n && s.view[i].uid <= b; i++ {
+				out = append(out, i)
+			}
 		}
 	}
-	if len(picked) > 0 {
-		m.b.notifyNew(m.user.ID, dest)
+	sort.Ints(out)
+	uniq := out[:0]
+	for i, x := range out {
+		if i == 0 || x != out[i-1] {
+			uniq = append(uniq, x)
+		}
+	}
+	return uniq, nil
+}
+
+// load fetches the database rows for view positions, skipping messages that are gone.
+// The callback runs in view order, in batches.
+func (s *imapSession) load(idx []int, withHeader bool, fn func(i int, m *imapMsg) error) error {
+	for len(idx) > 0 {
+		chunk := idx[:min(len(idx), 256)]
+		idx = idx[len(chunk):]
+		uids := make([]uint32, 0, len(chunk))
+		for _, i := range chunk {
+			if !s.view[i].gone {
+				uids = append(uids, s.view[i].uid)
+			}
+		}
+		msgs, err := s.app.store.imapMessages(s.mb.ID, uids, withHeader)
+		if err != nil {
+			return err
+		}
+		for _, i := range chunk {
+			if m := msgs[s.view[i].uid]; m != nil && !s.view[i].gone {
+				if err := fn(i, m); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
 }
 
-// removeAt deletes the messages at the given indexes and announces each removal,
-// highest sequence number first so the numbers stay valid as clients apply them.
-func (m *imapMailbox) removeAt(all []*Message, idx []int) error {
-	for k := len(idx) - 1; k >= 0; k-- {
-		i := idx[k]
-		if err := m.b.app.store.DeleteMessages([]*Message{all[i]}); err != nil {
-			return err
-		}
-		m.b.push(&backend.ExpungeUpdate{Update: backend.NewUpdate(m.user.Username, m.mb.Name), SeqNum: uint32(i + 1)})
+func imapFlagList(flags []string) []imap.Flag {
+	out := make([]imap.Flag, len(flags))
+	for i, f := range flags {
+		out[i] = imap.Flag(f)
 	}
-	return nil
-}
-
-func (m *imapMailbox) Expunge() error {
-	all, err := m.b.app.store.MessagesByUID(m.mb.ID)
-	if err != nil {
-		return err
-	}
-	var idx []int
-	for i, msg := range all {
-		if msg.HasFlag(imap.DeletedFlag) {
-			idx = append(idx, i)
-		}
-	}
-	return m.removeAt(all, idx)
-}
-
-// MoveMessages implements the MOVE extension.
-func (m *imapMailbox) MoveMessages(uid bool, seqset *imap.SeqSet, destName string) error {
-	dest, err := m.b.app.store.MailboxByName(m.user.ID, destName)
-	if err != nil {
-		return err
-	}
-	if dest == nil {
-		return backend.ErrNoSuchMailbox
-	}
-	all, picked, err := m.selectMsgs(uid, seqset)
-	if err != nil {
-		return err
-	}
-	for _, i := range picked {
-		if err := m.b.app.store.CopyMessage(all[i], dest); err != nil {
-			return err
-		}
-	}
-	if len(picked) > 0 {
-		m.b.notifyNew(m.user.ID, dest)
-	}
-	return m.removeAt(all, picked)
+	return out
 }

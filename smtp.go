@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -19,48 +19,57 @@ import (
 	"github.com/emersion/go-smtp"
 )
 
-const maxMessageBytes = 50 << 20
-
 func smtpErr(code int, enh [3]int, msg string) error {
 	return &smtp.SMTPError{Code: code, EnhancedCode: smtp.EnhancedCode(enh), Message: msg}
 }
 
-func remoteIP(c net.Conn) net.IP {
-	if t, ok := c.RemoteAddr().(*net.TCPAddr); ok {
-		return t.IP
-	}
-	return nil
-}
+func remoteIP(c net.Conn) net.IP { return addrIP(c.RemoteAddr()) }
+
+// Disk space below which new mail is deferred (4xx) rather than accepted and lost.
+const minFreeDisk = 512 << 20
 
 func (a *App) startSMTP(errc chan<- error) {
 	newServer := func(be smtp.Backend) *smtp.Server {
 		s := smtp.NewServer(be)
 		s.Domain = a.Hostname()
-		s.MaxMessageBytes = maxMessageBytes
+		s.MaxMessageBytes = a.cfg.MaxMessageBytes
 		s.MaxRecipients = 100
 		s.ReadTimeout = 5 * time.Minute
 		s.WriteTimeout = 5 * time.Minute
 		s.TLSConfig = a.tls.Config()
 		s.EnableSMTPUTF8 = true
+		s.ErrorLog = log.New(io.Discard, "", 0)
 		return s
+	}
+	smtpLimits := func(perIP, global int) listenerLimits {
+		return listenerLimits{perIP: perIP, global: global,
+			tooMany: "421 4.7.0 " + a.Hostname() + " too many connections from your address, try again later\r\n",
+			banned:  "554 5.7.1 " + a.Hostname() + " access denied\r\n"}
+	}
+	serve := func(name, addr string, srv *smtp.Server, lim listenerLimits, implicitTLS bool) {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			errc <- fmt.Errorf("%s %s: %w", name, addr, err)
+			return
+		}
+		ln = a.guard.Listener(ln, lim)
+		if implicitTLS {
+			ln = tls.NewListener(ln, srv.TLSConfig)
+		}
+		go func() { errc <- fmt.Errorf("%s %s: %w", name, addr, srv.Serve(ln)) }()
 	}
 
 	mx := newServer(smtp.BackendFunc(func(c *smtp.Conn) (smtp.Session, error) {
-		return &mxSession{app: a, conn: c}, nil
+		ip := remoteIP(c.Conn())
+		return &mxSession{app: a, conn: c, ip: ip, check: a.startConnCheck(ip)}, nil
 	}))
-	mx.Addr = a.cfg.SMTPAddr
-	go func() { errc <- fmt.Errorf("SMTP %s: %w", mx.Addr, mx.ListenAndServe()) }()
+	serve("SMTP", a.cfg.SMTPAddr, mx, smtpLimits(10, 500), false)
 
-	subBackend := smtp.BackendFunc(func(c *smtp.Conn) (smtp.Session, error) {
-		return &subSession{app: a, conn: c}, nil
+	sub := smtp.BackendFunc(func(c *smtp.Conn) (smtp.Session, error) {
+		return &subSession{app: a, conn: c, ip: remoteIP(c.Conn())}, nil
 	})
-	sub := newServer(subBackend)
-	sub.Addr = a.cfg.SubmissionAddr
-	go func() { errc <- fmt.Errorf("submission %s: %w", sub.Addr, sub.ListenAndServe()) }()
-
-	subTLS := newServer(subBackend)
-	subTLS.Addr = a.cfg.SMTPSAddr
-	go func() { errc <- fmt.Errorf("SMTPS %s: %w", subTLS.Addr, subTLS.ListenAndServeTLS()) }()
+	serve("submission", a.cfg.SubmissionAddr, newServer(sub), smtpLimits(10, 200), false)
+	serve("SMTPS", a.cfg.SMTPSAddr, newServer(sub), smtpLimits(10, 200), true)
 }
 
 // ---------- port 25: mail from the internet ----------
@@ -68,6 +77,12 @@ func (a *App) startSMTP(errc chan<- error) {
 type mxSession struct {
 	app   *App
 	conn  *smtp.Conn
+	ip    net.IP
+	check *connCheck
+
+	connChecked bool
+	connReject  error
+
 	from  string
 	rcpts []string
 }
@@ -75,38 +90,106 @@ type mxSession struct {
 func (s *mxSession) Reset()        { s.from, s.rcpts = "", nil }
 func (s *mxSession) Logout() error { return nil }
 
-func (s *mxSession) Mail(from string, _ *smtp.MailOptions) error {
+func (s *mxSession) Mail(from string, opts *smtp.MailOptions) error {
+	if banned, _ := s.app.guard.Banned(s.ip); banned {
+		return smtpErr(554, [3]int{5, 7, 1}, "access denied")
+	}
+	if opts != nil && opts.Size > s.app.cfg.MaxMessageBytes {
+		return smtpErr(552, [3]int{5, 3, 4}, fmt.Sprintf("message too large: this server accepts up to %d bytes", s.app.cfg.MaxMessageBytes))
+	}
+	if from != "" {
+		if _, _, ok := splitAddr(from); !ok {
+			s.app.guard.Offense(s.ip, "proto")
+			return smtpErr(553, [3]int{5, 1, 7}, "bad sender address")
+		}
+	}
 	s.from = from
 	return nil
 }
 
+// connVerdict decides, once per connection, whether the client may deliver at all.
+func (s *mxSession) connVerdict() error {
+	if s.connChecked {
+		return s.connReject
+	}
+	s.connChecked = true
+	info := s.check.wait()
+	set := s.app.spamSettings()
+	switch {
+	case len(info.Listed) > 0 && set.DNSBLReject:
+		log.Printf("rejected ip=%s: listed on %s", s.ip, strings.Join(info.Listed, ", "))
+		s.connReject = smtpErr(554, [3]int{5, 7, 1}, fmt.Sprintf("service unavailable; client host [%s] blocked using %s", s.ip, info.Listed[0]))
+	case set.RejectNoRDNS && info.PTR == "" && !s.app.guard.Allowed(s.ip):
+		s.connReject = smtpErr(550, [3]int{5, 7, 25}, fmt.Sprintf("client host [%s] has no reverse DNS", s.ip))
+	}
+	return s.connReject
+}
+
 func (s *mxSession) Rcpt(to string, _ *smtp.RcptOptions) error {
+	if err := s.connVerdict(); err != nil {
+		return err
+	}
 	res, err := s.app.store.Resolve(to)
 	if err != nil {
 		return smtpErr(451, [3]int{4, 3, 0}, "temporary failure")
 	}
 	if res == nil {
-		return smtpErr(550, [3]int{5, 7, 1}, "relay not permitted")
+		_, host, ok := splitAddr(to)
+		if d, _ := s.app.store.FindDomain(host); ok && d != nil {
+			s.app.guard.Offense(s.ip, "rcpt")
+			return smtpErr(550, [3]int{5, 1, 1}, "no such user here")
+		}
+		s.app.guard.Offense(s.ip, "relay")
+		return smtpErr(554, [3]int{5, 7, 1}, "relay access denied")
+	}
+	if s.app.spamSettings().Greylist && !s.app.guard.Allowed(s.ip) && s.app.store.greylisted(s.ip, s.from, to, time.Now()) {
+		return smtpErr(451, [3]int{4, 7, 1}, "greylisted, please try again in a few minutes")
 	}
 	s.rcpts = append(s.rcpts, to)
 	return nil
 }
 
 func (s *mxSession) Data(r io.Reader) error {
-	raw, err := io.ReadAll(r)
+	if free, ok := diskFree(s.app.cfg.DataDir); ok && free < minFreeDisk {
+		log.Printf("deferring mail: only %d MB free in %s", free>>20, s.app.cfg.DataDir)
+		return smtpErr(452, [3]int{4, 3, 1}, "insufficient system storage, try again later")
+	}
+	sp, err := s.app.store.NewSpool(r, s.app.cfg.MaxMessageBytes)
 	if err != nil {
-		return err
+		return spoolError(s.ip, err)
 	}
-	if bytes.Count(raw[:min(len(raw), 64<<10)], []byte("\nReceived:")) > 50 {
-		return smtpErr(554, [3]int{5, 4, 6}, "too many hops")
-	}
-	in := &Inbound{RemoteIP: remoteIP(s.conn.Conn()), Helo: s.conn.Hostname(), MailFrom: s.from, Rcpts: s.rcpts, Raw: raw}
+	defer sp.Close()
+	_, isTLS := s.conn.TLSConnectionState()
+	in := &Inbound{RemoteIP: s.ip, Helo: s.conn.Hostname(), MailFrom: s.from, Rcpts: s.rcpts, Msg: sp, Conn: s.check.wait(), TLS: isTLS}
 	if err := s.app.Deliver(context.Background(), in); err != nil {
-		log.Printf("投递失败 from=%s rcpt=%v: %v", s.from, s.rcpts, err)
+		var se *smtp.SMTPError
+		if errors.As(err, &se) {
+			if se.Code >= 500 {
+				s.app.guard.Offense(s.ip, "spam")
+			}
+			return err
+		}
+		log.Printf("delivery failed from=%s rcpt=%v: %v", s.from, s.rcpts, err)
 		return smtpErr(451, [3]int{4, 3, 0}, "temporary delivery failure")
 	}
-	log.Printf("收信 from=%s rcpt=%v size=%d", s.from, s.rcpts, len(raw))
+	log.Printf("received from=%s ip=%s rcpt=%v size=%d", s.from, s.ip, s.rcpts, sp.Size())
 	return nil
+}
+
+// spoolError turns a failure while receiving DATA into the right SMTP reply: permanent
+// for what the client did wrong, temporary for our own trouble.
+func spoolError(ip net.IP, err error) error {
+	var se *smtp.SMTPError
+	switch {
+	case errors.As(err, &se):
+		return err
+	case errors.Is(err, errTooLarge):
+		return smtp.ErrDataTooLarge
+	case errors.Is(err, smtp.ErrTooLongLine):
+		return smtpErr(500, [3]int{5, 5, 2}, "line too long: lines are limited to 1000 characters (RFC 5321)")
+	}
+	log.Printf("spooling from %s: %v", ip, err)
+	return smtpErr(451, [3]int{4, 3, 0}, "temporary failure")
 }
 
 // ---------- ports 587/465: mail clients sending with an app password ----------
@@ -114,6 +197,7 @@ func (s *mxSession) Data(r io.Reader) error {
 type subSession struct {
 	app   *App
 	conn  *smtp.Conn
+	ip    net.IP
 	user  *User
 	from  string
 	rcpts []string
@@ -125,8 +209,7 @@ func (s *subSession) Logout() error { return nil }
 func (s *subSession) AuthMechanisms() []string { return []string{sasl.Plain, sasl.Login} }
 
 func (s *subSession) login(username, password string) error {
-	ip := remoteIP(s.conn.Conn()).String()
-	if !s.app.limiter.Allow(ip) {
+	if banned, _ := s.app.guard.Banned(s.ip); banned {
 		return smtpErr(454, [3]int{4, 7, 0}, "too many failed logins, try again later")
 	}
 	u, err := s.app.store.AuthAppPassword(username, password)
@@ -134,7 +217,7 @@ func (s *subSession) login(username, password string) error {
 		return smtpErr(454, [3]int{4, 7, 0}, "temporary authentication failure")
 	}
 	if u == nil {
-		s.app.limiter.Fail(ip)
+		s.app.guard.Offense(s.ip, "auth")
 		return smtp.ErrAuthFailed
 	}
 	s.user = u
@@ -175,9 +258,12 @@ func (l *loginServer) Next(resp []byte) ([]byte, bool, error) {
 	}
 }
 
-func (s *subSession) Mail(from string, _ *smtp.MailOptions) error {
+func (s *subSession) Mail(from string, opts *smtp.MailOptions) error {
 	if s.user == nil {
 		return smtp.ErrAuthRequired
+	}
+	if opts != nil && opts.Size > s.app.cfg.MaxMessageBytes {
+		return smtpErr(552, [3]int{5, 3, 4}, "message too large")
 	}
 	if from == "" || !s.app.store.CanSendAs(s.user, from) {
 		return smtpErr(550, [3]int{5, 7, 1}, "you are not allowed to send as "+from)
@@ -198,41 +284,46 @@ func (s *subSession) Rcpt(to string, _ *smtp.RcptOptions) error {
 }
 
 func (s *subSession) Data(r io.Reader) error {
-	raw, err := io.ReadAll(r)
+	sp, err := s.app.store.NewSpool(r, s.app.cfg.MaxMessageBytes)
 	if err != nil {
-		return err
+		return spoolError(s.ip, err)
 	}
-	if err := s.app.SubmitFromUser(context.Background(), s.user, s.from, s.rcpts, raw, true); err != nil {
+	defer sp.Close()
+	out, err := s.app.SubmitFromUser(context.Background(), s.user, s.from, s.rcpts, sp, true)
+	if err != nil {
 		var se *smtp.SMTPError
 		if errors.As(err, &se) {
 			return err
 		}
-		log.Printf("发信失败 user=%s: %v", s.user.Username, err)
+		log.Printf("send failed user=%s: %v", s.user.Username, err)
 		return smtpErr(451, [3]int{4, 3, 0}, "temporary failure")
 	}
+	out.Close()
 	return nil
 }
 
-// SubmitFromUser checks and completes a message written by a user, then sends it.
+// SubmitFromUser checks and completes a message written by a user, then sends it. It
+// returns the message as sent (before DKIM signing), which the caller must Close.
 //
 // When rewriteReply is set and the message answers a mail the user received at another
 // of their addresses, the From address is switched to that address, so replies always
 // come from the address the correspondent wrote to, even when the mail client only
 // knows the account's default address.
-func (a *App) SubmitFromUser(ctx context.Context, u *User, envFrom string, rcpts []string, raw []byte, rewriteReply bool) error {
-	br := bufio.NewReader(bytes.NewReader(raw))
-	h, err := textproto.ReadHeader(br)
+func (a *App) SubmitFromUser(ctx context.Context, u *User, envFrom string, rcpts []string, msg *Spool, rewriteReply bool) (*Spool, error) {
+	h, _, body, err := readHeaderFrom(msg.Reader())
 	if err != nil {
-		return smtpErr(554, [3]int{5, 6, 0}, "malformed message header")
+		return nil, smtpErr(554, [3]int{5, 6, 0}, "malformed message header")
 	}
-	body, _ := io.ReadAll(br)
-
 	fromName, fromAddr := parseOneAddr(decodeHeader(h.Get("From")))
 	if fromAddr == "" {
-		return smtpErr(554, [3]int{5, 6, 0}, "message has no valid From header")
+		return nil, smtpErr(554, [3]int{5, 6, 0}, "message has no valid From header")
 	}
 	if !a.store.CanSendAs(u, fromAddr) {
-		return smtpErr(550, [3]int{5, 7, 1}, "you are not allowed to send as "+fromAddr)
+		return nil, smtpErr(550, [3]int{5, 7, 1}, "you are not allowed to send as "+fromAddr)
+	}
+	if !a.sendLimit.allow(u.ID, len(rcpts), a.sendLimitPerHour()) {
+		log.Printf("send rate limit hit user=%s", u.Username)
+		return nil, smtpErr(450, [3]int{4, 7, 1}, "sending rate limit exceeded, try again later")
 	}
 
 	if rewriteReply && u.RewriteReplyFrom && strings.EqualFold(fromAddr, u.DefaultAddress) {
@@ -260,57 +351,67 @@ func (a *App) SubmitFromUser(ctx context.Context, u *User, envFrom string, rcpts
 	// The client's IP is deliberately left out of the trace header.
 	h.Add("Received", fmt.Sprintf("by %s (Domailm) with ESMTPSA; %s", a.Hostname(), time.Now().Format(time.RFC1123Z)))
 
-	var out bytes.Buffer
-	if err := textproto.WriteHeader(&out, h); err != nil {
-		return err
+	var hb bytes.Buffer
+	if err := textproto.WriteHeader(&hb, h); err != nil {
+		return nil, err
 	}
-	out.Write(body)
-	if err := a.Submit(ctx, envFrom, rcpts, out.Bytes(), fromAddr); err != nil {
-		return err
+	out, err := a.store.NewSpool(io.MultiReader(&hb, body), 0)
+	if err != nil {
+		return nil, err
 	}
-	log.Printf("发信 user=%s from=%s rcpt=%v", u.Username, fromAddr, rcpts)
-	return nil
+	if err := a.Submit(ctx, envFrom, rcpts, out, fromAddr); err != nil {
+		out.Close()
+		return nil, err
+	}
+	log.Printf("sent user=%s from=%s rcpt=%v", u.Username, fromAddr, rcpts)
+	return out, nil
 }
 
-// ---------- login throttling ----------
+// ---------- per-user sending limit ----------
 
-// authLimiter blocks an IP for a while after repeated failed logins.
-type authLimiter struct {
-	mu    sync.Mutex
-	fails map[string][]time.Time
+// A stolen app password is typically used to send spam as fast as possible, which gets
+// the server's IP blocklisted for everyone. A per-user cap on recipients per hour limits
+// the damage; the default is far above what a person sends.
+type sendLimiter struct {
+	mu   sync.Mutex
+	sent map[int64][]sendEvent
 }
 
-func newAuthLimiter() *authLimiter { return &authLimiter{fails: map[string][]time.Time{}} }
+type sendEvent struct {
+	at time.Time
+	n  int
+}
 
-const (
-	limiterWindow = 10 * time.Minute
-	limiterMax    = 10
-)
-
-func (l *authLimiter) recent(ip string) []time.Time {
-	cut := time.Now().Add(-limiterWindow)
-	keep := l.fails[ip][:0]
-	for _, t := range l.fails[ip] {
-		if t.After(cut) {
-			keep = append(keep, t)
+func (l *sendLimiter) allow(userID int64, n, perHour int) bool {
+	if perHour <= 0 {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.sent == nil {
+		l.sent = map[int64][]sendEvent{}
+	}
+	cut := time.Now().Add(-time.Hour)
+	keep := l.sent[userID][:0]
+	total := 0
+	for _, e := range l.sent[userID] {
+		if e.at.After(cut) {
+			keep = append(keep, e)
+			total += e.n
 		}
 	}
-	if len(keep) == 0 {
-		delete(l.fails, ip)
-	} else {
-		l.fails[ip] = keep
+	if total+n > perHour {
+		l.sent[userID] = keep
+		return false
 	}
-	return keep
+	l.sent[userID] = append(keep, sendEvent{time.Now(), n})
+	return true
 }
 
-func (l *authLimiter) Allow(ip string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.recent(ip)) < limiterMax
-}
-
-func (l *authLimiter) Fail(ip string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.fails[ip] = append(l.recent(ip), time.Now())
+func (a *App) sendLimitPerHour() int {
+	var n int
+	if _, err := fmt.Sscan(a.store.GetDefault("send_limit_per_hour", "500"), &n); err != nil {
+		return 500
+	}
+	return n
 }

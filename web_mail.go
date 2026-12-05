@@ -1,23 +1,29 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/mail"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/emersion/go-imap"
-	"github.com/emersion/go-imap/backend"
 	gomail "github.com/emersion/go-message/mail"
+	"github.com/emersion/go-message/textproto"
 )
 
 const pageSize = 50
+
+// IMAP system flags, as stored in the database.
+const (
+	flagSeen     = `\Seen`
+	flagAnswered = `\Answered`
+)
 
 func (a *App) handleMailList(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	box := r.FormValue("box")
@@ -33,60 +39,98 @@ func (a *App) handleMailList(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 	if page < 1 {
 		page = 1
 	}
-	msgs, err := a.store.MessagesPage(mb.ID, pageSize+1, (page-1)*pageSize)
+	q := strings.TrimSpace(r.FormValue("q"))
+	var msgs []*Message
+	if q != "" {
+		msgs, err = a.store.SearchMailbox(mb.ID, q, 201)
+		page = 1
+	} else {
+		msgs, err = a.store.MessagesPage(mb.ID, pageSize+1, (page-1)*pageSize)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	more := len(msgs) > pageSize
+	limit := pageSize
+	if q != "" {
+		limit = 200
+	}
+	more := len(msgs) > limit
 	if more {
-		msgs = msgs[:pageSize]
+		msgs = msgs[:limit]
 	}
 	type row struct {
 		*Message
-		Unread bool
-		Check  SenderCheck
+		Unread  bool
+		Check   SenderCheck
+		Snippet string
 	}
 	book := a.addressIndex(c.User)
+	ids := make([]int64, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.ID
+	}
+	snips := a.store.Snippets(ids)
 	rows := make([]row, len(msgs))
 	for i, m := range msgs {
-		rows[i] = row{m, !m.HasFlag(imap.SeenFlag), checkSender(book[strings.ToLower(m.RcptTo)], m)}
+		rows[i] = row{m, !m.HasFlag(flagSeen), checkSender(book[strings.ToLower(m.RcptTo)], m), snips[m.ID]}
 	}
-	a.render(w, r, c, "mail_list", &pageData{Title: boxLabel(mb.Name), Nav: "box:" + mb.Name, D: map[string]any{
-		"Box": mb.Name, "Rows": rows, "Page": page, "Prev": page - 1, "Next": page + 1, "More": more,
+	d := map[string]any{
+		"Box": mb.Name, "Rows": rows, "Page": page, "Prev": page - 1, "Next": page + 1, "More": more, "Q": q,
 		"Total": a.store.Counts(mb.ID).Total, "IsSent": mb.Name == "Sent" || mb.Name == "Drafts",
-	}})
+	}
+	if q != "" {
+		d["Pending"] = a.store.PendingIndex()
+	}
+	a.render(w, r, c, "mail_list", &pageData{Title: boxLabel(mb.Name), Nav: "box:" + mb.Name, D: d})
 }
 
-func (a *App) loadMessage(w http.ResponseWriter, r *http.Request, c *reqCtx) (*Message, *Mailbox, []byte) {
+func (a *App) loadMessage(w http.ResponseWriter, r *http.Request, c *reqCtx) (*Message, *Mailbox) {
 	m, err := a.store.MessageForUser(c.User.ID, formID(r, "id"))
 	if err != nil || m == nil {
 		http.NotFound(w, r)
-		return nil, nil, nil
+		return nil, nil
 	}
 	mb, _ := a.store.MailboxByID(m.MailboxID)
-	raw, err := a.store.GetBlob(m.BlobID)
-	if err != nil || mb == nil {
-		http.Error(w, "邮件内容读取失败", 500)
-		return nil, nil, nil
+	if mb == nil {
+		http.NotFound(w, r)
+		return nil, nil
 	}
-	return m, mb, raw
+	return m, mb
+}
+
+// messageParts reads a message's header and readable content. Text is capped (see
+// maxTextBytes) and attachments are only measured, so this is cheap even for huge mail.
+func (a *App) messageParts(m *Message) (textproto.Header, MailContent, error) {
+	rc, err := a.store.OpenMessage(m)
+	if err != nil {
+		return textproto.Header{}, MailContent{}, err
+	}
+	defer rc.Close()
+	h, hdr, br, err := readHeaderFrom(rc)
+	if err != nil {
+		return textproto.Header{}, MailContent{}, err
+	}
+	return h, parseContent(io.MultiReader(strings.NewReader(string(hdr)), br)), nil
 }
 
 func (a *App) handleMailView(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	m, mb, raw := a.loadMessage(w, r, c)
+	m, mb := a.loadMessage(w, r, c)
 	if m == nil {
 		return
 	}
-	if !m.HasFlag(imap.SeenFlag) {
-		a.setFlags(c.User, mb, m, append(m.Flags, imap.SeenFlag))
+	h, content, err := a.messageParts(m)
+	if err != nil {
+		http.Error(w, "邮件内容读取失败", 500)
+		return
 	}
-	h, _ := readHeader(raw)
-	content := parseContent(raw)
+	if !m.HasFlag(flagSeen) {
+		a.setFlags(mb, m, append(m.Flags, flagSeen))
+	}
 	a.render(w, r, c, "mail_view", &pageData{Title: m.Subject, Nav: "box:" + mb.Name, D: map[string]any{
 		"M": m, "Box": mb.Name, "From": decodeHeader(h.Get("From")), "To": decodeHeader(h.Get("To")), "Cc": decodeHeader(h.Get("Cc")),
 		"Text": content.PlainText(), "HasHTML": strings.TrimSpace(content.HTML) != "" && r.FormValue("plain") != "1",
-		"CanHTML": strings.TrimSpace(content.HTML) != "", "Attachments": content.Attachments,
+		"CanHTML": strings.TrimSpace(content.HTML) != "", "Attachments": content.Attachments, "Truncated": content.Truncated,
 		"InJunk": mb.Name == "Junk", "InTrash": mb.Name == "Trash",
 		"Check": checkSender(a.addressIndex(c.User)[strings.ToLower(m.RcptTo)], m), "Tracked": m.external(),
 	}})
@@ -95,75 +139,86 @@ func (a *App) handleMailView(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 // handleMailHTML serves the HTML body for the sandboxed iframe. The policy forbids
 // scripts and all network loads, so remote images cannot track that the mail was read.
 func (a *App) handleMailHTML(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	m, _, raw := a.loadMessage(w, r, c)
+	m, _ := a.loadMessage(w, r, c)
 	if m == nil {
+		return
+	}
+	_, content, err := a.messageParts(m)
+	if err != nil {
+		http.Error(w, "邮件内容读取失败", 500)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	io.WriteString(w, `<!doctype html><meta charset="utf-8"><base target="_blank">`)
-	io.WriteString(w, parseContent(raw).HTML)
+	io.WriteString(w, content.HTML)
 }
 
 func (a *App) handleMailRaw(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	m, _, raw := a.loadMessage(w, r, c)
+	m, _ := a.loadMessage(w, r, c)
 	if m == nil {
 		return
 	}
+	rc, err := a.store.OpenMessage(m)
+	if err != nil {
+		http.Error(w, "邮件内容读取失败", 500)
+		return
+	}
+	defer rc.Close()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Write(raw)
+	w.Header().Set("Content-Length", strconv.FormatInt(m.Size, 10))
+	io.Copy(w, rc)
 }
 
 func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	m, _, raw := a.loadMessage(w, r, c)
+	m, _ := a.loadMessage(w, r, c)
 	if m == nil {
 		return
 	}
-	n, _ := strconv.Atoi(r.FormValue("n"))
-	atts := parseContent(raw).Attachments
-	if n < 0 || n >= len(atts) {
+	n, err := strconv.Atoi(r.FormValue("n"))
+	if err != nil || n < 0 {
 		http.NotFound(w, r)
 		return
 	}
-	// Always download; never render attacker-supplied content in our origin.
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": atts[n].Filename}))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Write(atts[n].Data)
+	rc, err := a.store.OpenMessage(m)
+	if err != nil {
+		http.Error(w, "邮件内容读取失败", 500)
+		return
+	}
+	defer rc.Close()
+	found, err := copyAttachment(rc, n, func(att Attachment) io.Writer {
+		// Always download; never render attacker-supplied content in our origin.
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": att.Filename}))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		return w
+	})
+	if !found {
+		http.NotFound(w, r)
+	} else if err != nil {
+		// Headers are already sent; the client sees a truncated download.
+		return
+	}
 }
 
 // ---------- changes that IMAP clients must hear about ----------
 
-func (a *App) seqOf(mb *Mailbox, m *Message) uint32 {
-	all, _ := a.store.MessagesByUID(mb.ID)
-	for i, x := range all {
-		if x.ID == m.ID {
-			return uint32(i + 1)
-		}
+func (a *App) setFlags(mb *Mailbox, m *Message, flags []string) error {
+	if err := a.store.SetFlags(m, flags); err != nil {
+		return err
 	}
-	return 0
-}
-
-func (a *App) setFlags(u *User, mb *Mailbox, m *Message, flags []string) {
 	m.Flags = flags
-	a.store.SetFlags(m.ID, flags)
-	if seq := a.seqOf(mb, m); seq > 0 {
-		upd := imap.NewMessage(seq, []imap.FetchItem{imap.FetchFlags, imap.FetchUid})
-		upd.Flags, upd.Uid = flags, m.UID
-		a.imap.push(&backend.MessageUpdate{Update: backend.NewUpdate(u.Username, mb.Name), Message: upd})
-	}
+	a.imap.Notify(mb.ID)
+	return nil
 }
 
-func (a *App) removeMessage(u *User, mb *Mailbox, m *Message) error {
-	seq := a.seqOf(mb, m)
+func (a *App) removeMessage(mb *Mailbox, m *Message) error {
 	if err := a.store.DeleteMessages([]*Message{m}); err != nil {
 		return err
 	}
-	if seq > 0 {
-		a.imap.push(&backend.ExpungeUpdate{Update: backend.NewUpdate(u.Username, mb.Name), SeqNum: seq})
-	}
+	a.imap.Notify(mb.ID)
 	return nil
 }
 
@@ -175,11 +230,11 @@ func (a *App) moveMessage(u *User, mb *Mailbox, m *Message, destName string) err
 	if dest.ID == mb.ID {
 		return nil
 	}
-	if err := a.store.CopyMessage(m, dest); err != nil {
+	if _, err := a.store.CopyMessage(m, dest); err != nil {
 		return err
 	}
-	a.imap.notifyNew(u.ID, dest)
-	return a.removeMessage(u, mb, m)
+	a.imap.Notify(dest.ID)
+	return a.removeMessage(mb, m)
 }
 
 func withoutFlag(flags []string, f string) []string {
@@ -199,25 +254,28 @@ func (a *App) handleMailAction(w http.ResponseWriter, r *http.Request, c *reqCtx
 		return
 	}
 	mb, _ := a.store.MailboxByID(m.MailboxID)
-	back := "/mail?box=" + mb.Name
+	back := "/mail?box=" + urlQueryEscape(mb.Name)
+	msg := ""
 	switch r.FormValue("action") {
 	case "delete":
 		if mb.Name == "Trash" {
-			err = a.removeMessage(c.User, mb, m)
+			err, msg = a.removeMessage(mb, m), "已彻底删除"
 		} else {
-			err = a.moveMessage(c.User, mb, m, "Trash")
+			err, msg = a.moveMessage(c.User, mb, m, "Trash"), "已移到废纸篓"
 		}
 	case "junk":
-		err = a.moveMessage(c.User, mb, m, "Junk")
+		err, msg = a.moveMessage(c.User, mb, m, "Junk"), "已移到垃圾邮件"
 	case "notjunk", "inbox":
-		err = a.moveMessage(c.User, mb, m, "INBOX")
+		err, msg = a.moveMessage(c.User, mb, m, "INBOX"), "已移回收件箱"
 	case "archive":
-		err = a.moveMessage(c.User, mb, m, "Archive")
+		err, msg = a.moveMessage(c.User, mb, m, "Archive"), "已归档"
 	case "unread":
-		a.setFlags(c.User, mb, m, withoutFlag(m.Flags, imap.SeenFlag))
+		err, msg = a.setFlags(mb, m, withoutFlag(m.Flags, flagSeen)), "已标为未读"
 	}
 	if err != nil {
 		a.setFlash(w, "err", "操作失败："+err.Error())
+	} else if msg != "" {
+		a.setFlash(w, "ok", msg)
 	}
 	http.Redirect(w, r, back, http.StatusSeeOther)
 }
@@ -248,9 +306,7 @@ func (a *App) handleCompose(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 			http.NotFound(w, r)
 			return
 		}
-		raw, _ := a.store.GetBlob(m.BlobID)
-		h, _ := readHeader(raw)
-		content := parseContent(raw)
+		h, content, _ := a.messageParts(m)
 		// Reply from the address the message was sent to.
 		if m.RcptTo != "" && a.store.CanSendAs(c.User, m.RcptTo) {
 			d["From"] = m.RcptTo
@@ -283,29 +339,40 @@ func (a *App) handleCompose(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 			http.NotFound(w, r)
 			return
 		}
-		raw, _ := a.store.GetBlob(m.BlobID)
-		h, _ := readHeader(raw)
+		h, content, _ := a.messageParts(m)
 		if m.RcptTo != "" && a.store.CanSendAs(c.User, m.RcptTo) {
 			d["From"] = m.RcptTo
 		}
 		d["Subject"] = prefixSubject("Fwd:", m.Subject)
 		d["Body"] = fmt.Sprintf("\n\n---------- 转发的邮件 ----------\n发件人: %s\n日期: %s\n主题: %s\n收件人: %s\n\n%s\n",
-			decodeHeader(h.Get("From")), m.Date.Format("2006-01-02 15:04"), m.Subject, decodeHeader(h.Get("To")), parseContent(raw).PlainText())
+			decodeHeader(h.Get("From")), m.Date.Format("2006-01-02 15:04"), m.Subject, decodeHeader(h.Get("To")), content.PlainText())
 		title = "转发"
 	}
+	d["MaxMB"] = a.cfg.MaxMessageBytes >> 20
 	a.render(w, r, c, "compose", &pageData{Title: title, Nav: "compose", D: d})
 }
 
 func (a *App) handleSend(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxMessageBytes)
-	if err := r.ParseMultipartForm(8 << 20); err != nil {
-		http.Error(w, "表单过大或格式错误", http.StatusBadRequest)
-		return
-	}
-	d := map[string]any{"From": r.FormValue("from"), "To": r.FormValue("to"), "Cc": r.FormValue("cc"),
-		"Subject": r.FormValue("subject"), "Body": r.FormValue("body"), "ReplyTo": formID(r, "reply_to")}
+	// Attachments grow by a third when base64-encoded; the encoded message is checked
+	// against the limit again below.
+	r.Body = http.MaxBytesReader(w, r.Body, a.cfg.MaxMessageBytes)
+	d := map[string]any{"MaxMB": a.cfg.MaxMessageBytes >> 20}
 	fail := func(msg string) {
 		a.render(w, r, c, "compose", &pageData{Title: "写信", Nav: "compose", Error: msg, D: d})
+	}
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			fail(fmt.Sprintf("邮件太大：附件加起来不能超过约 %d MB", a.cfg.MaxMessageBytes*3/4>>20))
+			return
+		}
+		http.Error(w, "表单格式错误", http.StatusBadRequest)
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	for k, v := range map[string]any{"From": r.FormValue("from"), "To": r.FormValue("to"), "Cc": r.FormValue("cc"),
+		"Subject": r.FormValue("subject"), "Body": r.FormValue("body"), "ReplyTo": formID(r, "reply_to")} {
+		d[k] = v
 	}
 	_, from := parseOneAddr(r.FormValue("from"))
 	if from == "" || !a.store.CanSendAs(c.User, from) {
@@ -342,80 +409,133 @@ func (a *App) handleSend(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	var orig *Message
 	if id := formID(r, "reply_to"); id != 0 {
 		if orig, _ = a.store.MessageForUser(c.User.ID, id); orig != nil && orig.MessageID != "" {
-			raw, _ := a.store.GetBlob(orig.BlobID)
-			oh, _ := readHeader(raw)
+			oh, _ := readHeader(a.store.Header(orig.ID))
 			hdr.Set("In-Reply-To", "<"+orig.MessageID+">")
 			hdr.Set("References", strings.TrimSpace(oh.Get("References")+" <"+orig.MessageID+">"))
 		}
 	}
 
 	body := strings.ReplaceAll(strings.ReplaceAll(r.FormValue("body"), "\r\n", "\n"), "\n", "\r\n")
-	var buf bytes.Buffer
 	files := r.MultipartForm.File["attachments"]
-	if len(files) == 0 {
-		hdr.Set("Content-Type", "text/plain; charset=utf-8")
-		mw, err := gomail.CreateSingleInlineWriter(&buf, hdr)
-		if err != nil {
+
+	// Build the message straight into a spool file: with attachments it can be tens of
+	// megabytes.
+	pr, pw := io.Pipe()
+	go func() {
+		pw.CloseWithError(writeComposed(pw, hdr, body, files))
+	}()
+	sp, err := a.store.NewSpool(pr, a.cfg.MaxMessageBytes)
+	pr.Close()
+	if err != nil {
+		if errors.Is(err, errTooLarge) {
+			fail(fmt.Sprintf("邮件太大：编码后超过了 %d MB 的上限", a.cfg.MaxMessageBytes>>20))
+		} else {
 			fail("生成邮件失败：" + err.Error())
-			return
 		}
-		io.WriteString(mw, body)
-		mw.Close()
-	} else {
-		mw, err := gomail.CreateWriter(&buf, hdr)
-		if err != nil {
-			fail("生成邮件失败：" + err.Error())
-			return
-		}
-		var ih gomail.InlineHeader
-		ih.Set("Content-Type", "text/plain; charset=utf-8")
-		tw, _ := mw.CreateSingleInline(ih)
-		io.WriteString(tw, body)
-		tw.Close()
-		for _, fh := range files {
-			f, err := fh.Open()
-			if err != nil {
-				fail("读取附件失败：" + err.Error())
-				return
-			}
-			var ah gomail.AttachmentHeader
-			ct := fh.Header.Get("Content-Type")
-			if ct == "" {
-				ct = "application/octet-stream"
-			}
-			ah.Set("Content-Type", ct)
-			ah.SetFilename(fh.Filename)
-			aw, _ := mw.CreateAttachment(ah)
-			io.Copy(aw, f)
-			aw.Close()
-			f.Close()
-		}
-		mw.Close()
+		return
 	}
+	defer sp.Close()
 
 	var rcpts []string
 	for _, x := range append(to, cc...) {
 		rcpts = append(rcpts, x.Address)
 	}
-	if err := a.SubmitFromUser(context.Background(), c.User, from, rcpts, buf.Bytes(), false); err != nil {
+	sent, err := a.SubmitFromUser(context.Background(), c.User, from, rcpts, sp, false)
+	if err != nil {
 		fail("发送失败：" + err.Error())
 		return
 	}
+	defer sent.Close()
 
 	// Keep a copy in Sent and mark the original as answered.
-	if sent, err := a.store.EnsureMailbox(c.User.ID, "Sent"); err == nil {
-		if blob, err := a.store.PutBlob(buf.Bytes()); err == nil {
-			a.store.AddMessage(sent, &Message{Flags: []string{imap.SeenFlag}, Size: int64(buf.Len()), BlobID: blob,
-				FromAddr: from, FromName: c.User.DisplayName, Subject: r.FormValue("subject"),
-				MessageID: cleanMsgID(hdr.Get("Message-Id")), MailFrom: from})
-			a.imap.notifyNew(c.User.ID, sent)
-		}
+	if err := a.saveSent(c.User, sent, from); err != nil {
+		a.setFlash(w, "err", "已发送，但保存到「已发送」失败："+err.Error())
+	} else {
+		a.setFlash(w, "ok", "已发送")
 	}
-	if orig != nil && !orig.HasFlag(imap.AnsweredFlag) {
+	if orig != nil && !orig.HasFlag(flagAnswered) {
 		if mb, _ := a.store.MailboxByID(orig.MailboxID); mb != nil {
-			a.setFlags(c.User, mb, orig, append(orig.Flags, imap.AnsweredFlag))
+			a.setFlags(mb, orig, append(orig.Flags, flagAnswered))
 		}
 	}
-	a.setFlash(w, "ok", "已发送")
 	http.Redirect(w, r, "/mail?box=INBOX", http.StatusSeeOther)
+}
+
+func writeComposed(w io.Writer, hdr gomail.Header, body string, files []*multipart.FileHeader) error {
+	if len(files) == 0 {
+		hdr.Set("Content-Type", "text/plain; charset=utf-8")
+		mw, err := gomail.CreateSingleInlineWriter(w, hdr)
+		if err != nil {
+			return err
+		}
+		io.WriteString(mw, body)
+		return mw.Close()
+	}
+	mw, err := gomail.CreateWriter(w, hdr)
+	if err != nil {
+		return err
+	}
+	var ih gomail.InlineHeader
+	ih.Set("Content-Type", "text/plain; charset=utf-8")
+	tw, err := mw.CreateSingleInline(ih)
+	if err != nil {
+		return err
+	}
+	io.WriteString(tw, body)
+	tw.Close()
+	for _, fh := range files {
+		f, err := fh.Open()
+		if err != nil {
+			return err
+		}
+		var ah gomail.AttachmentHeader
+		ct := fh.Header.Get("Content-Type")
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		ah.Set("Content-Type", ct)
+		ah.SetFilename(fh.Filename)
+		aw, err := mw.CreateAttachment(ah)
+		if err != nil {
+			f.Close()
+			return err
+		}
+		_, err = io.Copy(aw, f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+		if err := aw.Close(); err != nil {
+			return err
+		}
+	}
+	return mw.Close()
+}
+
+// saveSent files a copy of a message the user sent from the web UI.
+func (a *App) saveSent(u *User, sp *Spool, from string) error {
+	mb, err := a.store.EnsureMailbox(u.ID, "Sent")
+	if err != nil {
+		return err
+	}
+	h, hdr, br, err := readHeaderFrom(sp.Reader())
+	if err != nil {
+		return err
+	}
+	meta := headerMeta(h)
+	index := indexFromContent(h, parseContent(io.MultiReader(strings.NewReader(string(hdr)), br)))
+	release := a.store.blobRef()
+	defer release()
+	blob, err := a.store.StoreSpool(sp)
+	if err != nil {
+		return err
+	}
+	m := &Message{Flags: []string{flagSeen}, Size: sp.Size(), BlobID: blob, MailFrom: from,
+		FromAddr: meta.FromAddr, FromName: meta.FromName, Subject: meta.Subject, MessageID: meta.MessageID,
+		SentDate: meta.SentDate, ToAddrs: meta.ToAddrs}
+	if err := a.store.AddMessage(mb, NewMessage{Message: m, Header: hdr, Text: index}); err != nil {
+		return err
+	}
+	a.imap.Notify(mb.ID)
+	return nil
 }
