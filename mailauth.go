@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -111,18 +110,6 @@ func dkimOptions(d *Domain, key crypto.Signer) *dkim.SignOptions {
 		HeaderKeys: []string{"From", "From", "To", "Cc", "Subject", "Subject", "Date", "Message-ID", "In-Reply-To", "References",
 			"Reply-To", "MIME-Version", "Content-Type", "Content-Transfer-Encoding", "Auto-Submitted", "List-Unsubscribe"},
 	}
-}
-
-func dkimSign(raw []byte, d *Domain) ([]byte, error) {
-	key, err := parseDKIMKey(d.DKIMKeyPEM)
-	if err != nil {
-		return nil, err
-	}
-	var out bytes.Buffer
-	if err := dkim.Sign(&out, bytes.NewReader(raw), dkimOptions(d, key)); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
 }
 
 // ---------- inbound authentication ----------

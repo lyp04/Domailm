@@ -58,7 +58,6 @@ func (e permanentError) Unwrap() error { return e.error }
 // outMsg is a queued message, opened afresh for each delivery attempt.
 type outMsg struct {
 	from, rcpt string
-	size       int64
 	open       func() (io.ReadCloser, error)
 }
 

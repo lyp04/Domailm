@@ -65,11 +65,11 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	if f.fail > 0 {
 		f.fail--
-		http.Error(w, "<Error><Code>SlowDown</Code></Error>", 503)
+		http.Error(w, "<Error><Code>SlowDown</Code></Error>", http.StatusServiceUnavailable)
 		return
 	}
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=ak/") {
-		http.Error(w, "unsigned", 403)
+		http.Error(w, "unsigned", http.StatusForbidden)
 		return
 	}
 	key := strings.TrimPrefix(r.URL.Path, "/bucket/")

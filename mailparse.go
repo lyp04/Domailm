@@ -300,11 +300,6 @@ func (c MailContent) PlainText() string {
 	return htmlToText(c.HTML)
 }
 
-// buildIndex extracts what search needs from a whole message.
-func buildIndex(h textproto.Header, full io.Reader) *IndexText {
-	return indexFromContent(h, parseContent(full))
-}
-
 func indexFromContent(h textproto.Header, c MailContent) *IndexText {
 	body := c.PlainText()
 	if c.Text != "" && c.HTML != "" {
