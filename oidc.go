@@ -30,7 +30,7 @@ func (a *App) publicURL(r *http.Request) string {
 		return u
 	}
 	scheme := "http"
-	if isHTTPS(r) {
+	if a.isHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
@@ -78,7 +78,7 @@ func (a *App) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	}
 	state, nonce, verifier := randomToken(16), randomToken(16), oauth2.GenerateVerifier()
 	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: url.QueryEscape(strings.Join([]string{state, nonce, verifier, mode}, "|")),
-		Path: "/auth/oidc", MaxAge: 600, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
+		Path: "/auth/oidc", MaxAge: 600, HttpOnly: true, Secure: a.isHTTPS(r), SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 }
 

@@ -1,25 +1,45 @@
 {{define "content"}}
-<header class="bar">
-  <h1>{{boxLabel .D.Box}}</h1>
-  <span class="meta">{{.D.Total}} 封</span>
-  <div class="pager">
-    {{if gt .D.Page 1}}<a class="btn small" href="/mail?box={{.D.Box}}&page={{.D.Prev}}">上一页</a>{{end}}
-    {{if .D.More}}<a class="btn small" href="/mail?box={{.D.Box}}&page={{.D.Next}}">下一页</a>{{end}}
+<header class="page-head">
+  <div class="titles">
+    <h1>{{if .D.Q}}搜索：{{.D.Q}}{{else}}{{boxLabel .D.Box}}{{end}}</h1>
+    {{if .D.Q}}<p class="sub">在{{boxLabel .D.Box}}中找到 {{len .D.Rows}} 封{{if .D.More}}以上{{end}} · <a href="/mail?box={{.D.Box}}">清除搜索</a></p>{{end}}
   </div>
+  <form method="get" action="/mail" class="search" role="search">
+    <input type="hidden" name="box" value="{{.D.Box}}">
+    <i class="ico i-search"></i>
+    <input type="search" name="q" value="{{.D.Q}}" placeholder="搜索{{boxLabel .D.Box}}" aria-label="搜索{{boxLabel .D.Box}}">
+  </form>
+  {{if not .D.Q}}<div class="pager">
+    <span>{{.D.Total}} 封{{if or (gt .D.Page 1) .D.More}} · 第 {{.D.Page}} 页{{end}}</span>
+    {{if or (gt .D.Page 1) .D.More}}
+    <span class="btngroup">
+      {{if gt .D.Page 1}}<a class="btn icon sm" href="/mail?box={{.D.Box}}&page={{.D.Prev}}" title="上一页" aria-label="上一页"><i class="ico i-chevron-left"></i></a>{{else}}<span class="btn icon sm disabled" aria-hidden="true"><i class="ico i-chevron-left"></i></span>{{end}}
+      {{if .D.More}}<a class="btn icon sm" href="/mail?box={{.D.Box}}&page={{.D.Next}}" title="下一页" aria-label="下一页"><i class="ico i-chevron-right"></i></a>{{else}}<span class="btn icon sm disabled" aria-hidden="true"><i class="ico i-chevron-right"></i></span>{{end}}
+    </span>
+    {{end}}
+  </div>{{end}}
 </header>
 {{if .D.Rows}}
-<section class="card flush maillist">
+<section class="card flush mlist" aria-label="邮件列表">
   {{range .D.Rows}}
-  <a class="row {{if .Unread}}unread{{end}}" href="/mail/view?id={{.ID}}">
-    <span class="dot"></span>
-    <span class="from">{{if .FromName}}{{.FromName}}{{else if .FromAddr}}{{.FromAddr}}{{else}}（无发件人）{{end}}</span>
-    <span class="subj"><span class="t">{{if .Subject}}{{.Subject}}{{else}}（无主题）{{end}}</span>{{if .Check.Status}}<span class="tag k-{{.Check.Status}}">{{.Check.Label}}</span>{{end}}{{if categoryLabel .Category}}<span class="tag c-{{.Category}}">{{categoryLabel .Category}}</span>{{end}}</span>
-    <span class="rcpt" title="这封信是发到 {{.RcptTo}} 的">{{.RcptTo}}</span>
+  <a class="mrow{{if .Unread}} unread{{end}}" href="/mail/view?id={{.ID}}">
+    <span class="dot" {{if .Unread}}title="未读"{{end}}></span>
+    <span class="avatar">{{initial .FromName .FromAddr}}</span>
+    <span class="from">{{if and $.D.IsSent .ToAddrs}}发给 {{.ToAddrs}}{{else if .FromName}}{{.FromName}}{{else if .FromAddr}}{{.FromAddr}}{{else}}（无发件人）{{end}}</span>
+    <span class="subj"><span class="t">{{if .Subject}}{{.Subject}}{{else}}（无主题）{{end}}</span>{{if .Snippet}}<span class="snip">{{.Snippet}}</span>{{end}}{{if .Check.Status}}<span class="flag k-{{.Check.Status}}">{{.Check.Label}}</span>{{end}}{{if categoryLabel .Category}}<span class="tag c-{{.Category}}">{{categoryLabel .Category}}</span>{{end}}</span>
+    {{if and .RcptTo (not $.D.IsSent)}}<span class="rcpt" title="这封信是发到 {{.RcptTo}} 的">{{.RcptTo}}</span>{{else}}<span></span>{{end}}
     <span class="date">{{fmtTime .Date}}</span>
   </a>
   {{end}}
 </section>
 {{else}}
-<p class="empty">这里还没有邮件。</p>
+<div class="card empty">
+  {{if .D.Q}}<span class="badge"><i class="ico i-search"></i></span>
+  <b>没有找到相关邮件</b>
+  <p>搜索会查找发件人、收件人、主题和正文。{{if .D.Pending}}还有 {{.D.Pending}} 封旧邮件正在建立索引，稍后再试。{{end}}</p>
+  {{else}}<span class="badge"><i class="ico i-{{boxIcon .D.Box}}"></i></span>
+  <b>{{boxLabel .D.Box}}是空的</b>
+  <p>{{if eq .D.Box "INBOX"}}新邮件到达后会出现在这里。{{else}}这里还没有邮件。{{end}}</p>{{end}}
+</div>
 {{end}}
 {{end}}

@@ -1,22 +1,21 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"log"
-	"mime"
 	"net"
 	"net/mail"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/emersion/go-message/charset"
 	gomail "github.com/emersion/go-message/mail"
 	"github.com/emersion/go-message/textproto"
+	"github.com/emersion/go-msgauth/dkim"
+	"github.com/emersion/go-smtp"
 )
 
 // Categories the classifier can assign. Their order is the order shown in the UI.
@@ -54,66 +53,67 @@ type Inbound struct {
 	Helo     string
 	MailFrom string
 	Rcpts    []string
-	Raw      []byte
-	Local    bool // submitted by an authenticated local user; skip sender checks and classification
+	Msg      *Spool
+	Conn     connInfo // what was learned about the connection (external mail only)
+	TLS      bool     // received over TLS
+	Local    bool     // submitted by an authenticated local user; skip sender checks and classification
 }
 
-func readHeader(raw []byte) (textproto.Header, []byte) {
-	br := bufio.NewReader(bytes.NewReader(raw))
-	h, err := textproto.ReadHeader(br)
-	if err != nil {
-		return textproto.Header{}, raw
-	}
-	body, _ := io.ReadAll(br)
-	return h, body
+func smtpReject(msg string) error {
+	return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: msg}
 }
 
-var wordDecoder = &mime.WordDecoder{CharsetReader: charset.Reader}
-
-func decodeHeader(v string) string {
-	if d, err := wordDecoder.DecodeHeader(v); err == nil {
-		return d
-	}
-	return v
-}
-
-func cleanMsgID(v string) string {
-	v = strings.TrimSpace(v)
-	if i := strings.Index(v, "<"); i >= 0 {
-		if j := strings.Index(v[i:], ">"); j > 0 {
-			return v[i+1 : i+j]
-		}
-	}
-	return strings.Trim(v, "<> ")
-}
-
-// Deliver files a message into the mailboxes of everyone who should receive it.
+// Deliver files a message into the mailboxes of everyone who should receive it. A
+// returned *smtp.SMTPError is a verdict on the message (reject it); any other error is
+// a local failure (the sender should retry).
 func (a *App) Deliver(ctx context.Context, in *Inbound) error {
-	h, _ := readHeader(in.Raw)
-	fromName, fromAddr := parseOneAddr(decodeHeader(h.Get("From")))
-	subject := decodeHeader(h.Get("Subject"))
-	msgID := cleanMsgID(h.Get("Message-Id"))
+	h, hdr, _, err := readHeaderFrom(in.Msg.Reader())
+	if err != nil {
+		if err == errHeaderTooLarge {
+			return &smtp.SMTPError{Code: 552, EnhancedCode: smtp.EnhancedCode{5, 3, 4}, Message: "message header too large"}
+		}
+		return err
+	}
+	if !in.Local && len(h.Values("Received")) > 50 {
+		return &smtp.SMTPError{Code: 554, EnhancedCode: smtp.EnhancedCode{5, 4, 6}, Message: "too many hops, possible mail loop"}
+	}
+	meta := headerMeta(h)
+	content := parseContent(in.Msg.Reader())
+	index := indexFromContent(h, content)
 
 	authSummary, authHeader := "local", ""
-	category, reason, override := "", "", ""
+	category, reason, override, spamSummary := "", "", "", ""
 	verified := false
 	if !in.Local {
-		chk := a.CheckAuth(ctx, in.RemoteIP, in.Helo, in.MailFrom, fromAddr, in.Raw)
+		if p := a.store.blockedSender(in.MailFrom, meta.FromAddr); p != "" {
+			return smtpReject("sender is blocked by this server")
+		}
+		chk := a.CheckAuth(ctx, in.RemoteIP, in.Helo, in.MailFrom, meta.FromAddr, in.Msg.Reader())
 		verified = chk.Aligned
 		authSummary, authHeader = chk.Summary(), chk.Header
-		if chk.DMARC == "fail" && (chk.Policy == "quarantine" || chk.Policy == "reject") {
-			category, reason = "spam", "发件域名的 DMARC 验证失败，且对方策略要求隔离或拒收"
-		} else if a.store.Get("ai_enabled") == "1" {
+		_, fromHost, _ := splitAddr(meta.FromAddr)
+		own, _ := a.store.FindDomain(fromHost)
+		set := a.spamSettings()
+		v := a.scoreMessage(messageFacts{Conn: in.Conn, Helo: in.Helo, MailFrom: in.MailFrom, Auth: chk, Header: h, Content: content, OwnFrom: own != nil}, set)
+		spamSummary = v.Summary()
+		if v.Reject != "" {
+			log.Printf("rejected from=%s ip=%s: %s [%s]", in.MailFrom, in.RemoteIP, v.Reject, spamSummary)
+			return smtpReject(v.Reject)
+		}
+		switch {
+		case v.Score >= set.JunkScore:
+			category, reason = "spam", fmt.Sprintf("反垃圾评分 %.1f（阈值 %.1f）：%s", v.Score, set.JunkScore, hitList(v))
+		case a.store.Get("ai_enabled") == "1":
 			rules, _ := a.store.AIExceptions()
-			if ex := senderException(rules, fromAddr, chk.Aligned); ex != nil {
+			if ex := senderException(rules, meta.FromAddr, chk.Aligned); ex != nil {
 				// A trusted sender skips the model entirely.
 				override, reason = ex.Mailbox, "例外规则：发件人 "+ex.Value+"，未经 AI 分类"
 			} else {
 				cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
-				c, err := a.Classify(cctx, ClassifyInput{From: h.Get("From"), To: strings.Join(in.Rcpts, ", "), Subject: subject, Auth: authSummary, Raw: in.Raw})
+				c, err := a.Classify(cctx, ClassifyInput{From: h.Get("From"), To: strings.Join(in.Rcpts, ", "), Subject: meta.Subject, Auth: authSummary, Text: content.PlainText()})
 				cancel()
 				if err != nil {
-					log.Printf("AI 分类失败，按普通邮件投递: %v", err)
+					log.Printf("AI classification failed, delivering as normal mail: %v", err)
 				} else {
 					category, reason = c.Category, c.Reason
 					if c.Rule != nil {
@@ -127,6 +127,13 @@ func (a *App) Deliver(ctx context.Context, in *Inbound) error {
 	target := a.mailboxFor(category)
 	if override != "" {
 		target = override
+	}
+
+	unlock := a.store.blobRef()
+	defer unlock()
+	blob, err := a.store.StoreSpool(in.Msg)
+	if err != nil {
+		return err
 	}
 
 	delivered := 0
@@ -144,45 +151,64 @@ func (a *App) Deliver(ctx context.Context, in *Inbound) error {
 		if in.Local {
 			fmt.Fprintf(&pre, "Received: by %s (Domailm) for <%s>;\r\n\t%s\r\n", a.Hostname(), rcpt, time.Now().Format(time.RFC1123Z))
 		} else {
-			fmt.Fprintf(&pre, "Received: from %s ([%s])\r\n\tby %s (Domailm) with ESMTP for <%s>;\r\n\t%s\r\n",
-				sanitizeHeaderValue(in.Helo), in.RemoteIP, a.Hostname(), rcpt, time.Now().Format(time.RFC1123Z))
+			fmt.Fprintf(&pre, "Received: from %s ([%s])\r\n\tby %s (Domailm) with ESMTP%s for <%s>;\r\n\t%s\r\n",
+				sanitizeHeaderValue(in.Helo), in.RemoteIP, a.Hostname(), tlsWith(in), rcpt, time.Now().Format(time.RFC1123Z))
 			fmt.Fprintf(&pre, "Authentication-Results: %s\r\n", authHeader)
+			if spamSummary != "" {
+				fmt.Fprintf(&pre, "X-Domailm-Spam: %s\r\n", spamSummary)
+			}
 		}
 		if category != "" {
 			fmt.Fprintf(&pre, "X-Domailm-Category: %s\r\n", category)
 		}
-		raw := append(pre.Bytes(), in.Raw...)
-		blob, err := a.store.PutBlob(raw)
-		if err != nil {
-			return err
-		}
+		prefix := pre.String()
+		header := append([]byte(prefix), hdr...)
 		for _, uid := range res.Users {
 			mb, err := a.store.EnsureMailbox(uid, target)
 			if err != nil {
 				return err
 			}
-			m := &Message{Size: int64(len(raw)), BlobID: blob, RcptTo: strings.ToLower(rcpt), MailFrom: in.MailFrom,
-				FromAddr: fromAddr, FromName: fromName, Subject: subject, MessageID: msgID,
-				Category: category, AIReason: reason, Auth: authSummary}
-			if err := a.store.AddMessage(mb, m); err != nil {
+			m := &Message{Size: int64(len(prefix)) + in.Msg.Size(), BlobID: blob, RcptTo: strings.ToLower(rcpt), MailFrom: in.MailFrom,
+				FromAddr: meta.FromAddr, FromName: meta.FromName, Subject: meta.Subject, MessageID: meta.MessageID,
+				SentDate: meta.SentDate, ToAddrs: meta.ToAddrs, HdrPrefix: prefix,
+				Category: category, AIReason: reason, Auth: authSummary, Spam: spamSummary}
+			if err := a.store.AddMessage(mb, NewMessage{Message: m, Header: header, Text: index}); err != nil {
 				return err
 			}
 			if !in.Local {
-				if err := a.store.RecordAddressSender(uid, rcpt, senderDomain(fromAddr, in.MailFrom), verified, m.Date); err != nil {
-					log.Printf("记录地址来信方失败: %v", err)
+				if err := a.store.RecordAddressSender(uid, rcpt, senderDomain(meta.FromAddr, in.MailFrom), verified, m.Date); err != nil {
+					log.Printf("recording address sender: %v", err)
 				}
 			}
-			a.imap.notifyNew(uid, mb)
+			a.imap.Notify(mb.ID)
 			delivered++
 		}
 		if category != "spam" && category != "phishing" {
-			a.maybeAutoReply(ctx, in, h, rcpt, msgID, subject)
+			a.maybeAutoReply(ctx, in, h, rcpt, meta.MessageID, meta.Subject)
 		}
 	}
 	if delivered == 0 {
 		return fmt.Errorf("no local recipient for %v", in.Rcpts)
 	}
 	return nil
+}
+
+func hitList(v spamVerdict) string {
+	var parts []string
+	for _, h := range v.Hits {
+		if h.Score > 0 {
+			parts = append(parts, h.Rule)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// tlsWith turns "with ESMTP" into "with ESMTPS" for mail received over TLS (RFC 3848).
+func tlsWith(in *Inbound) string {
+	if in.TLS {
+		return "S"
+	}
+	return ""
 }
 
 func sanitizeHeaderValue(s string) string {
@@ -244,25 +270,37 @@ func (a *App) maybeAutoReply(ctx context.Context, in *Inbound, h textproto.Heade
 	var buf bytes.Buffer
 	w, err := gomail.CreateSingleInlineWriter(&buf, hdr)
 	if err != nil {
-		log.Printf("自动回复生成失败: %v", err)
+		log.Printf("auto-reply: %v", err)
 		return
 	}
 	io.WriteString(w, ar.Body)
 	w.Close()
 	// Null envelope sender, so that a bounce of the auto-reply can never loop.
-	if err := a.Submit(ctx, "", []string{in.MailFrom}, buf.Bytes(), strings.ToLower(rcpt)); err != nil {
-		log.Printf("自动回复发送失败: %v", err)
+	if err := a.SubmitBytes(ctx, "", []string{in.MailFrom}, buf.Bytes(), strings.ToLower(rcpt)); err != nil {
+		log.Printf("auto-reply not sent: %v", err)
 	}
+}
+
+// SubmitBytes is Submit for a message built in memory.
+func (a *App) SubmitBytes(ctx context.Context, envFrom string, rcpts []string, raw []byte, signAs string) error {
+	sp, err := a.store.SpoolBytes(raw)
+	if err != nil {
+		return err
+	}
+	defer sp.Close()
+	return a.Submit(ctx, envFrom, rcpts, sp, signAs)
 }
 
 // Submit signs an outgoing message and hands it to local delivery or the outbound queue.
 // signAs is the From address, which selects the DKIM key.
-func (a *App) Submit(ctx context.Context, envFrom string, rcpts []string, raw []byte, signAs string) error {
+func (a *App) Submit(ctx context.Context, envFrom string, rcpts []string, msg *Spool, signAs string) error {
 	if res, _ := a.store.Resolve(signAs); res != nil {
-		if signed, err := dkimSign(raw, res.Domain); err == nil {
-			raw = signed
+		signed, err := a.dkimSignSpool(msg, res.Domain)
+		if err != nil {
+			log.Printf("DKIM signing failed: %v", err)
 		} else {
-			log.Printf("DKIM 签名失败: %v", err)
+			defer signed.Close()
+			msg = signed
 		}
 	}
 	var local, remote []string
@@ -277,14 +315,18 @@ func (a *App) Submit(ctx context.Context, envFrom string, rcpts []string, raw []
 		}
 	}
 	if len(remote) > 0 {
-		blob, err := a.store.PutBlob(raw)
+		unlock := a.store.blobRef()
+		blob, err := a.store.StoreSpool(msg)
+		if err == nil {
+			for _, r := range remote {
+				if err = a.store.Enqueue(envFrom, r, blob); err != nil {
+					break
+				}
+			}
+		}
+		unlock()
 		if err != nil {
 			return err
-		}
-		for _, r := range remote {
-			if err := a.store.Enqueue(envFrom, r, blob); err != nil {
-				return err
-			}
 		}
 		select {
 		case a.wake <- struct{}{}:
@@ -292,9 +334,29 @@ func (a *App) Submit(ctx context.Context, envFrom string, rcpts []string, raw []
 		}
 	}
 	if len(local) > 0 {
-		return a.Deliver(ctx, &Inbound{MailFrom: envFrom, Rcpts: local, Raw: raw, Local: true})
+		return a.Deliver(ctx, &Inbound{MailFrom: envFrom, Rcpts: local, Msg: msg, Local: true})
 	}
 	return nil
+}
+
+// dkimSignSpool signs a spooled message without loading it into memory.
+func (a *App) dkimSignSpool(msg *Spool, d *Domain) (*Spool, error) {
+	key, err := parseDKIMKey(d.DKIMKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := dkim.NewSigner(dkimOptions(d, key))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.Copy(signer, msg.Reader()); err != nil {
+		signer.Close()
+		return nil, err
+	}
+	if err := signer.Close(); err != nil {
+		return nil, err
+	}
+	return a.store.NewSpool(io.MultiReader(strings.NewReader(signer.Signature()), msg.Reader()), 0)
 }
 
 // parseAddrList parses a user-typed recipient list.

@@ -1,18 +1,25 @@
 {{define "content"}}
-<div class="card signin">
-  <div class="airmail"></div>
-  <span class="brand">{{template "logo"}}Domailm</span>
-  {{if .D.Local}}
-  <form method="post" action="/login" class="stack">
-    <label>用户名或邮箱地址<input name="username" autocomplete="username" required autofocus></label>
-    <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
-    <button class="btn primary block">登录</button>
-  </form>
-  {{end}}
-  {{if .D.OIDC}}
-  {{if .D.Local}}<div class="or">或</div>{{end}}
-  <a class="btn block" href="/auth/oidc/start">使用 {{.D.OIDCName}} 登录</a>
-  {{end}}
-  <p class="hint">邮件客户端用 App 密码登录，不是这里的密码。</p>
+<div class="auth-col">
+  <div class="auth-brand">
+    {{template "logo"}}
+    <div>
+      <h1>登录 Domailm</h1>
+      <p>网页邮箱与管理后台</p>
+    </div>
+  </div>
+  <div class="card auth-card">
+    {{if .D.Local}}
+    <form method="post" action="/login" class="form">
+      <label>用户名或邮箱地址<input name="username" autocomplete="username" required autofocus></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary block lg">登录</button>
+    </form>
+    {{end}}
+    {{if .D.OIDC}}
+    {{if .D.Local}}<div class="or">或</div>{{end}}
+    <a class="btn block lg" href="/auth/oidc/start"><i class="ico i-lock"></i>使用 {{.D.OIDCName}} 登录</a>
+    {{end}}
+  </div>
+  <p class="auth-foot">邮件客户端（IMAP / SMTP）请使用在「设置」里生成的 App 密码，不是这里的登录密码。</p>
 </div>
 {{end}}
