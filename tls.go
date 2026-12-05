@@ -49,10 +49,14 @@ func newTLSManager(app *App) (*tlsManager, error) {
 			Prompt: autocert.AcceptTOS,
 			Cache:  autocert.DirCache(filepath.Join(app.cfg.DataDir, "certs")),
 			HostPolicy: func(_ context.Context, host string) error {
-				if host != app.Hostname() {
-					return fmt.Errorf("host %q is not the configured mail hostname", host)
+				if host == app.Hostname() {
+					return nil
 				}
-				return nil
+				// mta-sts.<domain> serves our MTA-STS policy and needs its own certificate.
+				if app.ownSTSMode() != "off" && app.isSTSHost(host) {
+					return nil
+				}
+				return fmt.Errorf("host %q is not the configured mail hostname", host)
 			},
 		}
 	}

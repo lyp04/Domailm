@@ -22,16 +22,15 @@ import (
 
 func newTestApp(t *testing.T) *App {
 	t.Helper()
-	store, err := OpenStore(t.TempDir())
+	store, err := OpenStore(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.db.Close() })
-	app := &App{cfg: Config{DataDir: store.dir, DNSServers: "system"}, store: store, limiter: newAuthLimiter(), wake: make(chan struct{}, 1)}
+	t.Cleanup(func() { store.Close() })
+	app := newApp(Config{DataDir: store.dir, DNSServers: "system"}, store)
 	if app.tls, err = newTLSManager(app); err != nil {
 		t.Fatal(err)
 	}
-	app.imap = newIMAPBackend(app)
 	return app
 }
 
@@ -238,7 +237,7 @@ func TestClassifyAnthropic(t *testing.T) {
 	app.store.Set("ai_base_url", api.URL)
 
 	raw := "From: Bank <a@b.example>\r\nSubject: verify\r\nContent-Type: text/html\r\n\r\n<p>Click <b>here</b> to verify</p><script>x()</script>"
-	c, err := app.Classify(context.Background(), ClassifyInput{From: "Bank <a@b.example>", Subject: "verify", Auth: "spf=fail", Raw: []byte(raw)})
+	c, err := app.Classify(context.Background(), ClassifyInput{From: "Bank <a@b.example>", Subject: "verify", Auth: "spf=fail", Text: parseContent(strings.NewReader(raw)).PlainText()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +318,7 @@ func TestAIExceptions(t *testing.T) {
 	app.store.Set("ai_api_key", "k")
 	app.store.Set("ai_base_url", api.URL)
 	app.store.Set("ai_model", "m")
-	in := ClassifyInput{From: "Shop <a@b.example>", Subject: "sale", Raw: []byte("Subject: sale\r\n\r\ncamera sale")}
+	in := ClassifyInput{From: "Shop <a@b.example>", Subject: "sale", Text: "camera sale"}
 
 	reply = `{"category":"promotion","reason":"促销","exception":1}`
 	c, err := app.Classify(context.Background(), in)
@@ -448,9 +447,9 @@ func TestAddressBook(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, from := range []string{"hello@shop.example", "x@spam.biz"} {
-		s.AddMessage(mb, &Message{BlobID: "b", RcptTo: "shop@example.com", FromAddr: from, Auth: "spf=pass dkim=pass dmarc=pass", Date: now.Add(time.Duration(i) * time.Minute)})
+		s.AddMessage(mb, NewMessage{Message: &Message{BlobID: "b", RcptTo: "shop@example.com", FromAddr: from, Auth: "spf=pass dkim=pass dmarc=pass", Date: now.Add(time.Duration(i) * time.Minute)}})
 	}
-	s.AddMessage(mb, &Message{BlobID: "b", RcptTo: "shop@example.com", FromAddr: "me@example.com", Auth: "local"})
+	s.AddMessage(mb, NewMessage{Message: &Message{BlobID: "b", RcptTo: "shop@example.com", FromAddr: "me@example.com", Auth: "local"}})
 	s.Set("address_backfill", "")
 	if err := s.backfillAddressSenders(); err != nil {
 		t.Fatal(err)

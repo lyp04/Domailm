@@ -6,16 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
-	gomail "github.com/emersion/go-message/mail"
 )
 
 // DefaultAIModel is used when the admin leaves the model field empty.
@@ -26,7 +23,7 @@ const aiBodyLimit = 20000
 
 type ClassifyInput struct {
 	From, To, Subject, Auth string
-	Raw                     []byte
+	Text                    string // readable body text
 }
 
 type Classification struct {
@@ -79,78 +76,6 @@ func categoryIDs() []string {
 	return out
 }
 
-var (
-	tagRe   = regexp.MustCompile(`(?s)<(script|style)[^>]*>.*?</(script|style)>|<[^>]+>`)
-	spaceRe = regexp.MustCompile(`[ \t\r\f]+`)
-	blankRe = regexp.MustCompile(`\n\s*\n+`)
-)
-
-func htmlToText(h string) string {
-	t := html.UnescapeString(tagRe.ReplaceAllString(h, " "))
-	t = spaceRe.ReplaceAllString(t, " ")
-	return strings.TrimSpace(blankRe.ReplaceAllString(t, "\n"))
-}
-
-// MailContent is the readable content of a message.
-type MailContent struct {
-	Text        string
-	HTML        string
-	Attachments []Attachment
-}
-
-type Attachment struct {
-	Index       int
-	Filename    string
-	ContentType string
-	Data        []byte
-}
-
-func parseContent(raw []byte) MailContent {
-	var c MailContent
-	mr, err := gomail.CreateReader(bytes.NewReader(raw))
-	if err != nil && mr == nil {
-		_, body := readHeader(raw)
-		c.Text = string(body)
-		return c
-	}
-	defer mr.Close()
-	for {
-		p, err := mr.NextPart()
-		if err != nil {
-			break
-		}
-		switch h := p.Header.(type) {
-		case *gomail.InlineHeader:
-			ct, _, _ := h.ContentType()
-			b, _ := io.ReadAll(p.Body)
-			switch {
-			case ct == "text/html":
-				c.HTML += string(b)
-			case strings.HasPrefix(ct, "text/") || ct == "":
-				c.Text += string(b)
-			default:
-				c.Attachments = append(c.Attachments, Attachment{Index: len(c.Attachments), Filename: "inline", ContentType: ct, Data: b})
-			}
-		case *gomail.AttachmentHeader:
-			name, _ := h.Filename()
-			ct, _, _ := h.ContentType()
-			b, _ := io.ReadAll(p.Body)
-			if name == "" {
-				name = "attachment"
-			}
-			c.Attachments = append(c.Attachments, Attachment{Index: len(c.Attachments), Filename: name, ContentType: ct, Data: b})
-		}
-	}
-	return c
-}
-
-func (c MailContent) PlainText() string {
-	if strings.TrimSpace(c.Text) != "" {
-		return c.Text
-	}
-	return htmlToText(c.HTML)
-}
-
 func classifyPrompt(extra string, topics []*AIException) string {
 	p := `你是邮件服务器里的分类器。下面会给你一封来信的元信息和正文，请判断它属于哪一类：
 
@@ -181,7 +106,7 @@ func classifyPrompt(extra string, topics []*AIException) string {
 }
 
 func classifyUserContent(in ClassifyInput) string {
-	body := parseContent(in.Raw).PlainText()
+	body := in.Text
 	note := ""
 	if r := []rune(body); len(r) > aiBodyLimit {
 		body = string(r[:aiBodyLimit])

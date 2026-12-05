@@ -332,7 +332,6 @@ func (a *App) handleAISave(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 func (a *App) handleAITest(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	sample := "From: " + r.FormValue("from") + "\r\nSubject: " + r.FormValue("subject") + "\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + r.FormValue("body")
 	d := a.aiData()
 	d["TestFrom"], d["TestSubject"], d["TestBody"] = r.FormValue("from"), r.FormValue("subject"), r.FormValue("body")
 	pd := &pageData{Title: "AI 分类", Nav: "ai", D: d}
@@ -344,7 +343,7 @@ func (a *App) handleAITest(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 		a.render(w, r, c, "ai", pd)
 		return
 	}
-	res, err := a.Classify(ctx, ClassifyInput{From: r.FormValue("from"), To: c.User.DefaultAddress, Subject: r.FormValue("subject"), Auth: "（测试，未验证）", Raw: []byte(sample)})
+	res, err := a.Classify(ctx, ClassifyInput{From: r.FormValue("from"), To: c.User.DefaultAddress, Subject: r.FormValue("subject"), Auth: "（测试，未验证）", Text: r.FormValue("body")})
 	if err != nil {
 		pd.Error = "测试失败：" + err.Error()
 	} else {
@@ -440,6 +439,8 @@ func (a *App) handleSystem(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 		"Hostname": a.Hostname(), "IPv4": a.store.Get("public_ipv4"), "IPv6": a.store.Get("public_ipv6"),
 		"PublicURL": a.store.Get("public_url"), "DNS": a.store.GetDefault("dns_resolver", "1.1.1.1:53,8.8.8.8:53"),
 		"RelayHost": a.store.Get("relay_host"), "RelayUser": a.store.Get("relay_user"), "HasRelayPass": a.store.Get("relay_pass") != "",
+		"OutboundTLS": a.outboundTLSMode(), "DANE": a.store.GetDefault("outbound_dane", "auto"),
+		"HonourSTS": a.store.Get("outbound_mta_sts") != "off", "STSMode": a.ownSTSMode(), "SendLimit": a.sendLimitPerHour(),
 	}})
 }
 
@@ -453,7 +454,28 @@ func (a *App) handleSystemSave(w http.ResponseWriter, r *http.Request, c *reqCtx
 		a.setFlash(w, "err", "IPv4 地址格式不对")
 	case ip6 != "" && (net.ParseIP(ip6) == nil || net.ParseIP(ip6).To4() != nil):
 		a.setFlash(w, "err", "IPv6 地址格式不对")
+	case strings.TrimSpace(r.FormValue("send_limit")) != "" && !isUint(strings.TrimSpace(r.FormValue("send_limit"))):
+		a.setFlash(w, "err", "发信频率限制必须是非负整数")
 	default:
+		pick := func(v string, allowed ...string) string {
+			for _, x := range allowed {
+				if v == x {
+					return v
+				}
+			}
+			return allowed[0]
+		}
+		a.store.Set("outbound_tls", pick(r.FormValue("outbound_tls"), "opportunistic", "require", "verify"))
+		a.store.Set("outbound_dane", pick(r.FormValue("outbound_dane"), "auto", "on", "off"))
+		a.store.Set("mta_sts_mode", pick(r.FormValue("mta_sts_mode"), "off", "testing", "enforce"))
+		if r.FormValue("outbound_mta_sts") == "1" {
+			a.store.Set("outbound_mta_sts", "on")
+		} else {
+			a.store.Set("outbound_mta_sts", "off")
+		}
+		if v := strings.TrimSpace(r.FormValue("send_limit")); v != "" {
+			a.store.Set("send_limit_per_hour", v)
+		}
 		a.store.Set("hostname", host)
 		a.store.Set("public_ipv4", ip4)
 		a.store.Set("public_ipv6", ip6)
@@ -470,6 +492,11 @@ func (a *App) handleSystemSave(w http.ResponseWriter, r *http.Request, c *reqCtx
 		a.setFlash(w, "ok", "已保存")
 	}
 	redirectBack(w, r, "/admin/system")
+}
+
+func isUint(s string) bool {
+	_, err := strconv.ParseUint(s, 10, 32)
+	return err == nil
 }
 
 func (a *App) handleQueue(w http.ResponseWriter, r *http.Request, c *reqCtx) {

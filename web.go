@@ -42,6 +42,8 @@ var funcs = template.FuncMap{
 	},
 	"fullTime":      func(t time.Time) string { return t.Format("2006-01-02 15:04:05 -0700") },
 	"categoryLabel": categoryLabel,
+	"contains":      strings.Contains,
+	"banReason":     banReason,
 	"boxLabel":      boxLabel,
 	"boxIcon": func(name string) string {
 		if i, ok := boxIcons[name]; ok {
@@ -58,8 +60,21 @@ var funcs = template.FuncMap{
 		}
 		return "?"
 	},
-	"size": func(n int) string {
+	"size": func(v any) string {
+		var n int64
+		switch x := v.(type) {
+		case int:
+			n = int64(x)
+		case int64:
+			n = x
+		case uint32:
+			n = int64(x)
+		}
 		switch {
+		case n >= 1<<40:
+			return fmt.Sprintf("%.1f TB", float64(n)/(1<<40))
+		case n >= 1<<30:
+			return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
 		case n > 1<<20:
 			return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 		case n > 1<<10:
@@ -119,8 +134,28 @@ type pageData struct {
 	D          any
 }
 
-func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+// fromTrustedProxy reports whether the request came through a configured reverse proxy,
+// whose X-Forwarded-* headers can then be believed. Without -trusted-proxy they are
+// ignored: anyone can send them.
+func (a *App) fromTrustedProxy(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	for _, n := range a.cfg.TrustedProxies {
+		if ip != nil && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return a.fromTrustedProxy(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 func (a *App) setFlash(w http.ResponseWriter, kind, msg string) {
@@ -209,16 +244,40 @@ func (a *App) startSession(w http.ResponseWriter, r *http.Request, u *User, via 
 		return err
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", MaxAge: 30 * 24 * 3600,
-		HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode})
+		HttpOnly: true, Secure: a.isHTTPS(r), SameSite: http.SameSiteLaxMode})
 	return nil
 }
 
-func clientIP(r *http.Request) string {
+// clientIP is the address of the browser. Behind a trusted proxy it is the last
+// address in X-Forwarded-For that is not itself a trusted proxy.
+func (a *App) clientIP(r *http.Request) net.IP {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	ip := net.ParseIP(host)
+	if !a.fromTrustedProxy(r) {
+		return ip
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		h := net.ParseIP(strings.TrimSpace(hops[i]))
+		if h == nil {
+			break
+		}
+		trusted := false
+		for _, n := range a.cfg.TrustedProxies {
+			if n.Contains(h) {
+				trusted = true
+				break
+			}
+		}
+		if !trusted {
+			return h
+		}
+		ip = h
+	}
+	return ip
 }
 
 func formID(r *http.Request, key string) int64 {
@@ -293,6 +352,16 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /admin/system", a.admin(a.handleSystem))
 	mux.HandleFunc("POST /admin/system", a.admin(a.handleSystemSave))
 	mux.HandleFunc("GET /admin/queue", a.admin(a.handleQueue))
+	mux.HandleFunc("GET /admin/security", a.admin(a.handleSecurity))
+	mux.HandleFunc("POST /admin/security", a.admin(a.handleSecuritySave))
+	mux.HandleFunc("POST /admin/security/ban", a.admin(a.handleBanAdd))
+	mux.HandleFunc("POST /admin/security/unban", a.admin(a.handleBanRemove))
+	mux.HandleFunc("POST /admin/security/senders", a.admin(a.handleSenderBlockAdd))
+	mux.HandleFunc("POST /admin/security/senders/{id}/delete", a.admin(a.handleSenderBlockDelete))
+	mux.HandleFunc("GET /admin/storage", a.admin(a.handleStorage))
+
+	// MTA-STS policy for our domains, served on https://mta-sts.<domain>/.
+	mux.HandleFunc("GET /.well-known/mta-sts.txt", a.handleMTASTS)
 
 	// Reject state-changing requests that come from another site.
 	return http.NewCrossOriginProtection().Handler(mux)
@@ -301,7 +370,7 @@ func (a *App) routes() http.Handler {
 func (a *App) startWeb(errc chan<- error) {
 	h := a.routes()
 	if a.cfg.HTTPSAddr == "off" {
-		srv := &http.Server{Addr: a.cfg.HTTPAddr, Handler: h, ReadHeaderTimeout: 15 * time.Second}
+		srv := a.httpServer(a.cfg.HTTPAddr, h)
 		go func() { errc <- fmt.Errorf("HTTP %s: %w", srv.Addr, srv.ListenAndServe()) }()
 		return
 	}
@@ -319,10 +388,11 @@ func (a *App) startWeb(errc chan<- error) {
 	if a.tls.acm != nil {
 		redirect = a.tls.acm.HTTPHandler(redirect)
 	}
-	plain := &http.Server{Addr: a.cfg.HTTPAddr, Handler: redirect, ReadHeaderTimeout: 15 * time.Second}
+	plain := a.httpServer(a.cfg.HTTPAddr, redirect)
 	go func() { errc <- fmt.Errorf("HTTP %s: %w", plain.Addr, plain.ListenAndServe()) }()
 
-	srv := &http.Server{Addr: a.cfg.HTTPSAddr, Handler: h, ReadHeaderTimeout: 15 * time.Second, TLSConfig: a.tls.HTTPSConfig()}
+	srv := a.httpServer(a.cfg.HTTPSAddr, h)
+	srv.TLSConfig = a.tls.HTTPSConfig()
 	go func() {
 		ln, err := tls.Listen("tcp", srv.Addr, srv.TLSConfig)
 		if err != nil {
@@ -331,6 +401,20 @@ func (a *App) startWeb(errc chan<- error) {
 		}
 		errc <- fmt.Errorf("HTTPS %s: %w", srv.Addr, srv.Serve(ln))
 	}()
+}
+
+// httpServer sets timeouts so that slow or idle clients cannot hold connections open
+// forever. Writes may take long: attachments and raw messages can be large.
+func (a *App) httpServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       10 * time.Minute,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+	}
 }
 
 // ---------- first-run setup ----------
@@ -473,7 +557,7 @@ func (a *App) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := a.clientIP(r)
 	fail := func(msg string) {
 		a.setFlash(w, "err", msg)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
@@ -482,13 +566,16 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		fail("已关闭密码登录，请使用 SSO")
 		return
 	}
-	if !a.limiter.Allow(ip) {
-		fail("登录失败次数过多，请 10 分钟后再试")
+	if banned, _ := a.guard.Banned(ip); banned {
+		fail("这个 IP 因多次失败或异常行为已被暂时封禁，请稍后再试")
 		return
 	}
 	u, _ := a.store.UserByLogin(strings.TrimSpace(r.FormValue("username")))
 	if u == nil || u.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(r.FormValue("password"))) != nil {
-		a.limiter.Fail(ip)
+		if a.guard.Offense(ip, "auth") {
+			fail("登录失败次数过多，这个 IP 已被暂时封禁")
+			return
+		}
 		fail("用户名或密码不对")
 		return
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -8,180 +9,131 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-const schema = `
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY,
-  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  display_name TEXT NOT NULL DEFAULT '',
-  default_address TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
-  password_hash TEXT NOT NULL DEFAULT '',
-  is_admin INTEGER NOT NULL DEFAULT 0,
-  oidc_sub TEXT NOT NULL DEFAULT '',
-  oidc_match TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
-  rewrite_reply_from INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash TEXT PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  via TEXT NOT NULL,
-  expires_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS app_passwords (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  hash TEXT NOT NULL UNIQUE,
-  created_at INTEGER NOT NULL,
-  last_used_at INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS domains (
-  id INTEGER PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  owner_id INTEGER NOT NULL REFERENCES users(id),
-  include_subdomains INTEGER NOT NULL DEFAULT 1,
-  dkim_selector TEXT NOT NULL,
-  dkim_key_pem TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS routes (
-  id INTEGER PRIMARY KEY,
-  pattern TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  keep_owner_copy INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS autoreplies (
-  id INTEGER PRIMARY KEY,
-  pattern TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  enabled INTEGER NOT NULL DEFAULT 1,
-  subject TEXT NOT NULL,
-  body TEXT NOT NULL,
-  interval_hours INTEGER NOT NULL DEFAULT 24,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS autoreply_log (
-  autoreply_id INTEGER NOT NULL REFERENCES autoreplies(id) ON DELETE CASCADE,
-  sender TEXT NOT NULL COLLATE NOCASE,
-  last_sent INTEGER NOT NULL,
-  PRIMARY KEY (autoreply_id, sender)
-);
-
-CREATE TABLE IF NOT EXISTS mailboxes (
-  id INTEGER PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  uidvalidity INTEGER NOT NULL,
-  uidnext INTEGER NOT NULL DEFAULT 1,
-  subscribed INTEGER NOT NULL DEFAULT 1,
-  UNIQUE (user_id, name)
-);
-
-CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY,
-  mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
-  uid INTEGER NOT NULL,
-  flags TEXT NOT NULL DEFAULT '',
-  internal_date INTEGER NOT NULL,
-  size INTEGER NOT NULL,
-  blob_id TEXT NOT NULL,
-  rcpt_to TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
-  mail_from TEXT NOT NULL DEFAULT '',
-  from_addr TEXT NOT NULL DEFAULT '',
-  from_name TEXT NOT NULL DEFAULT '',
-  subject TEXT NOT NULL DEFAULT '',
-  message_id TEXT NOT NULL DEFAULT '',
-  category TEXT NOT NULL DEFAULT '',
-  ai_reason TEXT NOT NULL DEFAULT '',
-  auth TEXT NOT NULL DEFAULT '',
-  UNIQUE (mailbox_id, uid)
-);
-CREATE INDEX IF NOT EXISTS messages_msgid ON messages(message_id);
-CREATE INDEX IF NOT EXISTS messages_blob ON messages(blob_id);
-
-CREATE TABLE IF NOT EXISTS outbound (
-  id INTEGER PRIMARY KEY,
-  mail_from TEXT NOT NULL,
-  rcpt_to TEXT NOT NULL,
-  blob_id TEXT NOT NULL,
-  attempts INTEGER NOT NULL DEFAULT 0,
-  next_attempt INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'queued',
-  last_error TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS outbound_due ON outbound(status, next_attempt);
-
-CREATE TABLE IF NOT EXISTS ai_exceptions (
-  id INTEGER PRIMARY KEY,
-  kind TEXT NOT NULL,            -- 'sender' or 'topic'
-  value TEXT NOT NULL,
-  mailbox TEXT NOT NULL DEFAULT 'INBOX',
-  created_at INTEGER NOT NULL
-);
-
--- Which sender domains have written to each of a user's addresses. state: 0 unexpected,
--- 1 expected, 2 confirmed leak.
-CREATE TABLE IF NOT EXISTS address_senders (
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  address TEXT NOT NULL COLLATE NOCASE,
-  domain TEXT NOT NULL COLLATE NOCASE,
-  state INTEGER NOT NULL DEFAULT 0,
-  count INTEGER NOT NULL DEFAULT 0,
-  unverified INTEGER NOT NULL DEFAULT 0,
-  first_seen INTEGER NOT NULL,
-  last_seen INTEGER NOT NULL,
-  PRIMARY KEY (user_id, address, domain)
-);
-
-CREATE TABLE IF NOT EXISTS address_prefs (
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  address TEXT NOT NULL COLLATE NOCASE,
-  open INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (user_id, address)
-);
-`
-
 type Store struct {
-	db  *sql.DB
-	dir string
+	db       *sql.DB
+	dir      string
+	spoolDir string
+	blobs    BlobStore
+
+	// gcMu keeps the blob sweeper from deleting a blob between the moment a delivery
+	// finds it already stored (identical content) and the moment its row is committed.
+	gcMu sync.RWMutex
 }
 
-func OpenStore(dir string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
-		return nil, err
-	}
-	dsn := "file:" + filepath.Join(dir, "domailm.db") +
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
-	db, err := sql.Open("sqlite", dsn)
+// OpenStore opens the data directory for a server or a maintenance command that owns
+// it: the database is migrated to the current schema and leftover spool files are
+// removed. blobs is where message files live; nil means <dir>/blobs on local disk.
+func OpenStore(dir string, blobs BlobStore) (*Store, error) {
+	s, err := openStore(dir, blobs)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
-		return nil, fmt.Errorf("init schema: %w", err)
+	cleanSpool(s.spoolDir)
+	if err := migrate(s.db, dir); err != nil {
+		s.Close()
+		return nil, err
 	}
-	s := &Store{db: db, dir: dir}
+	if err := s.checkBackend(); err != nil {
+		s.Close()
+		return nil, err
+	}
 	if err := s.backfillAddressSenders(); err != nil {
+		s.Close()
 		return nil, fmt.Errorf("address backfill: %w", err)
 	}
 	return s, nil
 }
+
+// OpenStoreShared opens a data directory that a running server may own, for commands
+// such as `domailm ban` and `domailm backup`. It never migrates: the schema must already
+// be the one this build expects.
+func OpenStoreShared(dir string) (*Store, error) {
+	if _, err := os.Stat(filepath.Join(dir, "domailm.db")); err != nil {
+		return nil, fmt.Errorf("no database in %s: %w", dir, err)
+	}
+	s, err := openStore(dir, nil)
+	if err != nil {
+		return nil, err
+	}
+	v, err := userVersion(s.db)
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	if v != schemaVersion() {
+		s.Close()
+		return nil, fmt.Errorf("database schema is v%d but this build expects v%d; start the matching server version or run `domailm migrate` first", v, schemaVersion())
+	}
+	return s, nil
+}
+
+func openStore(dir string, blobs BlobStore) (*Store, error) {
+	spool := filepath.Join(dir, "spool")
+	if err := os.MkdirAll(spool, 0o700); err != nil {
+		return nil, err
+	}
+	if blobs == nil {
+		lb, err := newLocalBlobs(dir)
+		if err != nil {
+			return nil, err
+		}
+		blobs = lb
+	}
+	// synchronous=FULL: a transaction is on disk before COMMIT returns, so a message
+	// acknowledged with 250 OK survives a power cut. NORMAL would only protect against
+	// corruption, not against losing the last commits.
+	dsn := "file:" + filepath.Join(dir, "domailm.db") +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db, dir: dir, spoolDir: spool, blobs: blobs}, nil
+}
+
+// checkBackend refuses to start against a blob store that does not hold this
+// database's mail, which would make every message unreadable.
+func (s *Store) checkBackend() error {
+	kind := "local"
+	if _, ok := s.blobs.(*s3Blobs); ok {
+		kind = "s3"
+	}
+	recorded := s.Get("storage_backend")
+	if recorded == "" {
+		recorded = "local"
+		if s.countMessages() == 0 {
+			recorded = kind
+		}
+		s.Set("storage_backend", recorded)
+	}
+	if recorded != kind {
+		return fmt.Errorf("message files are recorded as stored in %q storage but domailm was started with %q storage; "+
+			"run `domailm storage migrate --to %s` first (see README, \"Storage\")", recorded, kind, kind)
+	}
+	return nil
+}
+
+func (s *Store) countMessages() int {
+	var n int
+	s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM messages) + (SELECT COUNT(*) FROM outbound WHERE status='queued')`).Scan(&n)
+	return n
+}
+
+func (s *Store) Close() error { return s.db.Close() }
 
 func now() int64 { return time.Now().Unix() }
 
@@ -591,32 +543,81 @@ func (s *Store) AutoReplyDue(a *AutoReply, sender string) bool {
 
 // ---------- blobs ----------
 
-func (s *Store) blobPath(id string) string {
-	return filepath.Join(s.dir, "blobs", id[:2], id)
+// blobRef must be held from storing a blob until the rows that reference it are
+// committed; see gcMu.
+func (s *Store) blobRef() func() {
+	s.gcMu.RLock()
+	return s.gcMu.RUnlock
 }
 
-func (s *Store) PutBlob(data []byte) (string, error) {
-	sum := sha256.Sum256(data)
-	id := hex.EncodeToString(sum[:])
-	p := s.blobPath(id)
-	if _, err := os.Stat(p); err == nil {
+// StoreSpool makes the spooled content durable as a blob and returns its id.
+func (s *Store) StoreSpool(sp *Spool) (string, error) {
+	ctx := context.Background()
+	id := sp.sum
+	if ok, err := s.blobs.Exists(ctx, id); err != nil {
+		return "", err
+	} else if ok {
+		s.db.Exec(`DELETE FROM blob_gc WHERE id=?`, id)
 		return id, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	if lb, ok := s.blobs.(*localBlobs); ok {
+		if err := sp.f.Sync(); err != nil {
+			return "", err
+		}
+		if linked, err := lb.link(id, sp.f.Name()); err != nil || linked {
+			return id, err
+		}
+	}
+	return id, s.blobs.Put(ctx, id, sp.Reader(), sp.size)
+}
+
+// PutBlob stores a small message built in memory.
+func (s *Store) PutBlob(data []byte) (string, error) {
+	sp, err := s.SpoolBytes(data)
+	if err != nil {
 		return "", err
 	}
-	tmp := p + ".tmp" + randomToken(4)
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return "", err
-	}
-	return id, os.Rename(tmp, p)
+	defer sp.Close()
+	return s.StoreSpool(sp)
+}
+
+func (s *Store) OpenBlob(id string) (io.ReadCloser, error) {
+	return s.blobs.Open(context.Background(), id)
 }
 
 func (s *Store) GetBlob(id string) ([]byte, error) {
-	if len(id) < 3 {
-		return nil, errors.New("bad blob id")
+	rc, err := s.OpenBlob(id)
+	if err != nil {
+		return nil, err
 	}
-	return os.ReadFile(s.blobPath(id))
+	defer rc.Close()
+	return io.ReadAll(rc)
+}
+
+// OpenMessage returns the full message as a client sees it: the trace headers added
+// for this recipient followed by the stored blob.
+func (s *Store) OpenMessage(m *Message) (io.ReadCloser, error) {
+	rc, err := s.OpenBlob(m.BlobID)
+	if err != nil {
+		return nil, err
+	}
+	if m.HdrPrefix == "" {
+		return rc, nil
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(strings.NewReader(m.HdrPrefix), rc), rc}, nil
+}
+
+// ReadMessage loads a whole message into memory; sizes are bounded by the SMTP limit.
+func (s *Store) ReadMessage(m *Message) ([]byte, error) {
+	rc, err := s.OpenMessage(m)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
 }
 
 func (s *Store) blobsOf(query string, args ...any) ([]string, error) {
@@ -636,15 +637,39 @@ func (s *Store) blobsOf(query string, args ...any) ([]string, error) {
 	return out, rows.Err()
 }
 
-// gcBlobs removes blob files that no message or queued mail references any more.
+// gcBlobs marks blobs as possibly unreferenced. The sweeper deletes them later, after
+// checking again, so deleting mail never races with a delivery of identical content.
 func (s *Store) gcBlobs(ids []string) {
 	for _, id := range ids {
-		var n int
-		err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM messages WHERE blob_id=?) + (SELECT COUNT(*) FROM outbound WHERE blob_id=? AND status='queued')`, id, id).Scan(&n)
-		if err == nil && n == 0 {
-			os.Remove(s.blobPath(id))
-		}
+		s.db.Exec(`INSERT INTO blob_gc(id, since) VALUES(?,?) ON CONFLICT(id) DO NOTHING`, id, now())
 	}
+}
+
+const blobGrace = 10 * 60 // seconds a candidate waits before it is deleted
+
+// SweepBlobs deletes candidate blobs that are still unreferenced after the grace period.
+func (s *Store) SweepBlobs(ctx context.Context) (int, error) {
+	ids, err := s.blobsOf(`SELECT id FROM blob_gc WHERE since<=? LIMIT 1000`, now()-blobGrace)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	s.gcMu.Lock()
+	defer s.gcMu.Unlock()
+	removed := 0
+	for _, id := range ids {
+		var n int
+		if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM messages WHERE blob_id=?) + (SELECT COUNT(*) FROM outbound WHERE blob_id=? AND status='queued')`, id, id).Scan(&n); err != nil {
+			return removed, err
+		}
+		if n == 0 {
+			if err := s.blobs.Delete(ctx, id); err != nil {
+				return removed, err
+			}
+			removed++
+		}
+		s.db.Exec(`DELETE FROM blob_gc WHERE id=?`, id)
+	}
+	return removed, nil
 }
 
 // ---------- AI classification exceptions ----------

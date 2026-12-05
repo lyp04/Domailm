@@ -1,0 +1,95 @@
+{{define "content"}}
+<header class="page-head">
+  <div class="titles">
+    <h1>安全与反垃圾</h1>
+    <p class="sub">来信依次经过：IP 封禁 → DNS 黑名单 → 反向解析 → 发件人黑名单与灰名单 → SPF / DKIM / DMARC → 内容评分 → AI 分类。越靠前越省资源，被拒的信在 SMTP 会话中直接退回，不会给伪造的发件人发退信。</p>
+  </div>
+  <div class="actions"><a class="btn" href="/admin/security"><i class="ico i-refresh"></i>刷新</a></div>
+</header>
+
+<div class="stats">
+  <div class="stat{{if .D.Bans}} bad{{end}}"><b>{{len .D.Bans}}</b><span>个 IP 正在封禁中</span></div>
+  <div class="stat"><b>{{.D.AutoBans}}</b><span>个由系统自动封禁</span></div>
+  <div class="stat"><b>{{len .D.Blocks}}</b><span>条发件人黑名单</span></div>
+</div>
+
+{{if .D.DNSBLErrors}}
+<div class="notice warn"><i class="ico i-alert-tri"></i><span>部分 DNS 黑名单查询失败（多半是公共 DNS 被黑名单服务商拒绝，改用本机解析器或自建递归 DNS 即可）：{{range .D.DNSBLErrors}}<br><code>{{.}}</code>{{end}}</span></div>
+{{end}}
+
+<h2 class="section-title">IP 封禁<small>暴力破解、扫描地址、试图中转、反复发垃圾邮件的 IP 会被自动封禁 1 小时，再犯时长翻 4 倍，最长 30 天</small></h2>
+<section class="card flush">
+  <div class="card-head"><div><h2>封禁中的 IP</h2><p>IPv6 按 /64 网段封禁。命令行可用 <code>domailm ban list|add|del</code>。</p></div></div>
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>IP / 网段</th><th>原因</th><th class="hide-sm">第几次</th><th>到期</th><th class="end"><span class="sr-only">操作</span></th></tr></thead>
+    <tbody>
+    {{range .D.Bans}}
+    <tr><td><span class="addr">{{.Key}}</span></td>
+      <td class="wrap">{{if .Manual}}<span class="pill info">手动</span> {{end}}{{banReason .Reason}}</td>
+      <td class="num hide-sm">{{.Count}}</td>
+      <td class="num">{{if .Expires.IsZero}}永久{{else}}{{fmtTime .Expires}}{{end}}</td>
+      <td class="end"><form method="post" action="/admin/security/unban"><input type="hidden" name="ip" value="{{.Key}}">
+        <button class="btn sm" data-confirm="解封 {{.Key}}？">解封</button></form></td></tr>
+    {{else}}<tr><td colspan="5" class="empty-row">目前没有被封禁的 IP。</td></tr>{{end}}
+    </tbody>
+  </table></div>
+  <form method="post" action="/admin/security/ban" class="inline-form card-foot">
+    <input name="ip" placeholder="IP 地址，例如 203.0.113.7" required spellcheck="false" aria-label="要封禁的 IP">
+    <input name="reason" placeholder="原因（可选）" aria-label="原因">
+    <button class="btn"><i class="ico i-ban"></i>永久封禁</button>
+  </form>
+</section>
+
+<form method="post" action="/admin/security" class="form">
+  <section class="card">
+    <div class="card-head"><div><h2>白名单</h2><p>这些地址不会被封禁，也不受连接数、DNS 黑名单、反向解析和灰名单限制。适合办公室出口 IP、监控探针、前置的邮件网关。</p></div></div>
+    <label>IP 或网段，每行一个<textarea name="allowlist" rows="3" spellcheck="false" placeholder="198.51.100.0/24&#10;2001:db8::/48">{{.D.Allowlist}}</textarea></label>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>连接检查</h2><p>在对方发送邮件内容之前就完成，成本最低。</p></div></div>
+    <div class="fields">
+      <label>DNS 黑名单<input name="dnsbl" value="{{.D.DNSBL}}" spellcheck="false">
+        <span class="help">逗号分隔；填 <code>off</code> 关闭。Spamhaus 对大流量和经公共 DNS 的查询会拒绝服务，详见 README。</span></label>
+      <label>命中黑名单时<select name="dnsbl_action">
+          <option value="reject"{{if .D.S.DNSBLReject}} selected{{end}}>直接拒收</option>
+          <option value="score"{{if not .D.S.DNSBLReject}} selected{{end}}>只加分（+4）</option>
+        </select></label>
+      <label>黑名单查询使用<select name="dnsbl_resolver">
+          <option value="system"{{if eq .D.DNSBLResolver "system"}} selected{{end}}>本机系统解析器（推荐）</option>
+          <option value="configured"{{if ne .D.DNSBLResolver "system"}} selected{{end}}>系统设置里配置的 DNS</option>
+        </select></label>
+    </div>
+    <label class="check"><input type="checkbox" name="rdns" value="1"{{if .D.S.CheckRDNS}} checked{{end}}><span>检查反向解析（FCrDNS）<span class="help">没有反向解析或正反解析不一致时加分。正规邮件服务器都有反向解析。</span></span></label>
+    <label class="check"><input type="checkbox" name="rdns_reject" value="1"{{if .D.S.RejectNoRDNS}} checked{{end}}><span>没有反向解析的直接拒收<span class="help">更严格，Gmail 等大邮箱也这样做；个别小型服务器的信会被挡。</span></span></label>
+    <label class="check"><input type="checkbox" name="greylist" value="1"{{if .D.S.Greylist}} checked{{end}}><span>灰名单<span class="help">陌生的发件服务器第一次来信时要求 5 分钟后重发。正规服务器会重试，多数垃圾邮件程序不会。代价是陌生人的第一封信会晚几分钟到。</span></span></label>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div><h2>内容评分</h2><p>SPF / DKIM / DMARC 结果、伪造的发件人显示名、缺失的 Date / Message-ID、全大写主题等各自加分，总分决定去向。每封邮件的得分和命中规则会显示在邮件详情里。声明 <code>p=reject</code> 的域名验证失败时，无论分数都会拒收。</p></div></div>
+    <div class="fields">
+      <label>分数达到多少归入垃圾邮件<input name="junk_score" value="{{.D.JunkScore}}" inputmode="decimal" required></label>
+      <label>分数达到多少直接拒收<input name="reject_score" value="{{.D.RejectScore}}" inputmode="decimal" required></label>
+    </div>
+    <label class="check"><input type="checkbox" name="block_exec" value="1"{{if .D.S.BlockExec}} checked{{end}}><span>拒收带可执行附件的邮件<span class="help">.exe .scr .js .vbs .bat 等，以及藏在压缩包名里的这类文件。正常往来几乎不会发这些。</span></span></label>
+  </section>
+  <div class="form-actions"><button class="btn primary">保存</button></div>
+</form>
+
+<h2 class="section-title">发件人黑名单<small>匹配信封发件人和信头 From，命中即拒收</small></h2>
+<section class="card flush">
+  <div class="table-wrap"><table class="table">
+    <thead><tr><th>地址或域名</th><th class="hide-sm">添加时间</th><th class="end"><span class="sr-only">操作</span></th></tr></thead>
+    <tbody>
+    {{range .D.Blocks}}
+    <tr><td><span class="addr">{{.Pattern}}</span></td><td class="num hide-sm">{{fmtTime .Created}}</td>
+      <td class="end"><form method="post" action="/admin/security/senders/{{.ID}}/delete"><button class="btn sm">移除</button></form></td></tr>
+    {{else}}<tr><td colspan="3" class="empty-row">黑名单是空的。</td></tr>{{end}}
+    </tbody>
+  </table></div>
+  <form method="post" action="/admin/security/senders" class="inline-form card-foot">
+    <input name="pattern" placeholder="spammer@example.com 或 @example.com" required spellcheck="false" aria-label="要拉黑的地址或域名">
+    <button class="btn"><i class="ico i-plus"></i>加入黑名单</button>
+  </form>
+</section>
+{{end}}

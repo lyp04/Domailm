@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>{{.Title}} · Domailm</title>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="icon" href="/static/icons/logo.svg" type="image/svg+xml">
@@ -10,49 +11,66 @@
 </head>
 <body class="{{if .User}}app{{else}}bare{{end}}">
 {{if .User}}
+{{$admin := or (eq .Nav "domains") (eq .Nav "users") (eq .Nav "routes") (eq .Nav "autoreply") (eq .Nav "ai") (eq .Nav "oidc") (eq .Nav "queue") (eq .Nav "system") (eq .Nav "security") (eq .Nav "storage")}}
 <aside class="side">
-  <div class="airmail"></div>
-  <div class="side-inner">
-    <a class="brand" href="/">{{template "logo"}}Domailm</a>
-    <a class="btn primary compose" href="/compose"><i class="ico i-drafts"></i>写信</a>
-    <nav>
+  <input type="checkbox" id="nav-toggle" class="nav-toggle sr-only" aria-label="显示导航菜单">
+  <div class="side-top">
+    <a class="brand" href="/">{{template "logo"}}<span>Domailm</span></a>
+    <a class="btn icon ghost compose-mini" href="/compose" title="写信" aria-label="写信"><i class="ico i-compose"></i></a>
+    <label for="nav-toggle" class="btn icon ghost menu-btn" title="菜单" aria-hidden="true"><i class="ico i-menu"></i></label>
+  </div>
+  <div class="side-body">
+    <a class="btn primary compose" href="/compose"><i class="ico i-compose"></i>写信</a>
+    <nav class="nav" aria-label="邮箱">
       {{range .Boxes}}
-      <a href="/mail?box={{.Name}}" class="{{if eq $.Nav (printf "box:%s" .Name)}}on{{end}}">
-        <i class="ico i-{{boxIcon .Name}}"></i><span class="label">{{boxLabel .Name}}</span>{{if .Unseen}}<b class="count">{{.Unseen}}</b>{{end}}
+      <a href="/mail?box={{.Name}}" class="nav-item{{if eq $.Nav (printf "box:%s" .Name)}} on{{end}}"{{if eq $.Nav (printf "box:%s" .Name)}} aria-current="page"{{end}}>
+        <i class="ico i-{{boxIcon .Name}}"></i><span class="label">{{boxLabel .Name}}</span>{{if .Unseen}}<b class="count" title="{{.Unseen}} 封未读">{{.Unseen}}</b>{{end}}
       </a>
       {{end}}
     </nav>
-    <h4>我的</h4>
-    <nav>
-      <a href="/addresses" class="{{if eq .Nav "addresses"}}on{{end}}"><i class="ico i-at"></i><span class="label">我的地址</span>{{if .AddrAlerts}}<b class="count alert" title="{{.AddrAlerts}} 个地址收到了非预期发件方的来信">{{.AddrAlerts}}</b>{{end}}</a>
-      <a href="/settings" class="{{if eq .Nav "settings"}}on{{end}}"><i class="ico i-key"></i><span class="label">设置与 App 密码</span></a>
+    <div class="nav-head">我的</div>
+    <nav class="nav" aria-label="我的">
+      <a href="/addresses" class="nav-item{{if eq .Nav "addresses"}} on{{end}}"><i class="ico i-at"></i><span class="label">我的地址</span>{{if .AddrAlerts}}<b class="count alert" title="{{.AddrAlerts}} 个地址收到了非预期发件方的来信">{{.AddrAlerts}}</b>{{end}}</a>
+      <a href="/settings" class="nav-item{{if eq .Nav "settings"}} on{{end}}"><i class="ico i-key"></i><span class="label">设置与 App 密码</span></a>
     </nav>
     {{if .User.IsAdmin}}
-    <h4>管理</h4>
-    <nav>
-      <a href="/admin/domains" class="{{if eq .Nav "domains"}}on{{end}}"><i class="ico i-globe"></i><span class="label">域名与 DNS</span></a>
-      <a href="/admin/users" class="{{if eq .Nav "users"}}on{{end}}"><i class="ico i-users"></i><span class="label">用户</span></a>
-      <a href="/admin/routes" class="{{if eq .Nav "routes"}}on{{end}}"><i class="ico i-route"></i><span class="label">收信规则</span></a>
-      <a href="/admin/autoreply" class="{{if eq .Nav "autoreply"}}on{{end}}"><i class="ico i-reply"></i><span class="label">自动回复</span></a>
-      <a href="/admin/ai" class="{{if eq .Nav "ai"}}on{{end}}"><i class="ico i-spark"></i><span class="label">AI 分类</span></a>
-      <a href="/admin/oidc" class="{{if eq .Nav "oidc"}}on{{end}}"><i class="ico i-user"></i><span class="label">SSO 登录</span></a>
-      <a href="/admin/queue" class="{{if eq .Nav "queue"}}on{{end}}"><i class="ico i-clock"></i><span class="label">发信队列</span></a>
-      <a href="/admin/system" class="{{if eq .Nav "system"}}on{{end}}"><i class="ico i-sliders"></i><span class="label">系统设置</span></a>
-    </nav>
+    <details class="nav-group" data-remember="admin-nav"{{if $admin}} open{{end}}>
+      <summary><i class="ico i-chevron-right"></i>管理</summary>
+      <nav class="nav" aria-label="管理">
+        <a href="/admin/domains" class="nav-item{{if eq .Nav "domains"}} on{{end}}"><i class="ico i-globe"></i><span class="label">域名与 DNS</span></a>
+        <a href="/admin/users" class="nav-item{{if eq .Nav "users"}} on{{end}}"><i class="ico i-users"></i><span class="label">用户</span></a>
+        <a href="/admin/routes" class="nav-item{{if eq .Nav "routes"}} on{{end}}"><i class="ico i-route"></i><span class="label">收信规则</span></a>
+        <a href="/admin/autoreply" class="nav-item{{if eq .Nav "autoreply"}} on{{end}}"><i class="ico i-reply"></i><span class="label">自动回复</span></a>
+        <a href="/admin/ai" class="nav-item{{if eq .Nav "ai"}} on{{end}}"><i class="ico i-spark"></i><span class="label">AI 分类</span></a>
+        <a href="/admin/oidc" class="nav-item{{if eq .Nav "oidc"}} on{{end}}"><i class="ico i-user"></i><span class="label">SSO 登录</span></a>
+        <a href="/admin/security" class="nav-item{{if eq .Nav "security"}} on{{end}}"><i class="ico i-shield"></i><span class="label">安全与反垃圾</span></a>
+        <a href="/admin/queue" class="nav-item{{if eq .Nav "queue"}} on{{end}}"><i class="ico i-clock"></i><span class="label">发信队列</span></a>
+        <a href="/admin/storage" class="nav-item{{if eq .Nav "storage"}} on{{end}}"><i class="ico i-database"></i><span class="label">存储与备份</span></a>
+        <a href="/admin/system" class="nav-item{{if eq .Nav "system"}} on{{end}}"><i class="ico i-sliders"></i><span class="label">系统设置</span></a>
+      </nav>
+    </details>
     {{end}}
-    <form method="post" action="/logout" class="who">
-      <span class="avatar">{{initial .User.DisplayName .User.Username}}</span>
-      <span class="name">{{.User.Username}}</span>
-      <button class="link">退出</button>
-    </form>
+    <div class="account">
+      <span class="avatar sm accent">{{initial .User.DisplayName .User.Username}}</span>
+      <span class="who"><b>{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Username}}{{end}}</b><small>{{if .User.DefaultAddress}}{{.User.DefaultAddress}}{{else}}{{.User.Username}}{{end}}</small></span>
+      <form method="post" action="/logout"><button class="btn icon sm ghost" title="退出登录" aria-label="退出登录"><i class="ico i-logout"></i></button></form>
+    </div>
   </div>
 </aside>
-{{end}}
 <main>
-  {{if .Flash}}<div class="flash ok">{{.Flash}}</div>{{end}}
-  {{if .Error}}<div class="flash err">{{.Error}}</div>{{end}}
+  <div class="page">
+    {{if .Flash}}<div class="notice ok" role="status"><i class="ico i-circle-check"></i><span>{{.Flash}}</span></div>{{end}}
+    {{if .Error}}<div class="notice bad" role="alert"><i class="ico i-alert-tri"></i><span>{{.Error}}</span></div>{{end}}
+    {{template "content" .}}
+  </div>
+</main>
+{{else}}
+<main>
+  {{if .Flash}}<div class="notice ok" role="status"><i class="ico i-circle-check"></i><span>{{.Flash}}</span></div>{{end}}
+  {{if .Error}}<div class="notice bad" role="alert"><i class="ico i-alert-tri"></i><span>{{.Error}}</span></div>{{end}}
   {{template "content" .}}
 </main>
+{{end}}
 </body>
 </html>
-{{define "logo"}}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 7.5l8.5 6 8.5-6"/></svg>{{end}}
+{{define "logo"}}<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><rect x="8" y="10.5" width="16" height="11" rx="2" fill="none" stroke="#fff" stroke-width="2"/><path d="M9 12l7 5 7-5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>{{end}}

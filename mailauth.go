@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -97,23 +98,28 @@ func (d *Domain) dkimPublicValue() string {
 	return base64.StdEncoding.EncodeToString(der)
 }
 
-func dkimSign(raw []byte, d *Domain) ([]byte, error) {
-	key, err := parseDKIMKey(d.DKIMKeyPEM)
-	if err != nil {
-		return nil, err
-	}
-	var out bytes.Buffer
-	err = dkim.Sign(&out, bytes.NewReader(raw), &dkim.SignOptions{
+func dkimOptions(d *Domain, key crypto.Signer) *dkim.SignOptions {
+	return &dkim.SignOptions{
 		Domain:                 d.Name,
 		Selector:               d.DKIMSelector,
 		Signer:                 key,
 		Hash:                   crypto.SHA256,
 		HeaderCanonicalization: dkim.CanonicalizationRelaxed,
 		BodyCanonicalization:   dkim.CanonicalizationRelaxed,
-		HeaderKeys: []string{"From", "To", "Cc", "Subject", "Date", "Message-ID", "In-Reply-To", "References",
-			"Reply-To", "MIME-Version", "Content-Type", "Content-Transfer-Encoding", "Auto-Submitted"},
-	})
+		// Listing From twice ("oversigning") stops a second From header from being
+		// added in transit without breaking the signature.
+		HeaderKeys: []string{"From", "From", "To", "Cc", "Subject", "Subject", "Date", "Message-ID", "In-Reply-To", "References",
+			"Reply-To", "MIME-Version", "Content-Type", "Content-Transfer-Encoding", "Auto-Submitted", "List-Unsubscribe"},
+	}
+}
+
+func dkimSign(raw []byte, d *Domain) ([]byte, error) {
+	key, err := parseDKIMKey(d.DKIMKeyPEM)
 	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := dkim.Sign(&out, bytes.NewReader(raw), dkimOptions(d, key)); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
@@ -155,7 +161,7 @@ func aligned(a, b string, mode dmarc.AlignmentMode) bool {
 }
 
 // CheckAuth evaluates SPF, DKIM and DMARC for a message received from remoteIP.
-func (a *App) CheckAuth(ctx context.Context, remoteIP net.IP, helo, mailFrom, headerFrom string, raw []byte) AuthCheck {
+func (a *App) CheckAuth(ctx context.Context, remoteIP net.IP, helo, mailFrom, headerFrom string, msg io.Reader) AuthCheck {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	res := a.resolver()
@@ -177,7 +183,7 @@ func (a *App) CheckAuth(ctx context.Context, remoteIP net.IP, helo, mailFrom, he
 	var passDomains []string
 	var results []authres.Result
 	results = append(results, &authres.SPFResult{Value: authres.ResultValue(out.SPF), From: sender, Helo: helo})
-	verifs, _ := dkim.VerifyWithOptions(bytes.NewReader(raw), &dkim.VerifyOptions{LookupTXT: lookupTXT, MaxVerifications: 6})
+	verifs, _ := dkim.VerifyWithOptions(msg, &dkim.VerifyOptions{LookupTXT: lookupTXT, MaxVerifications: 6})
 	for _, v := range verifs {
 		var val authres.ResultValue = authres.ResultPass
 		switch {

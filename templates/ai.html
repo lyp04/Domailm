@@ -1,88 +1,101 @@
 {{define "content"}}
-<header class="bar"><h1>AI 分类与广告拦截</h1></header>
-<p class="hint">开启后，每封外部来信在入库前交给大模型判断类别，再按下面的规则放进对应文件夹。分类结果同时写进邮件头 <code>X-Domailm-Category</code>，邮件客户端可以据此再做过滤。AI 不可用或超时时，邮件照常进入收件箱，不会丢信。</p>
-<form method="post" action="/admin/ai" class="stack">
-<section class="card stack">
-  <label class="check"><input type="checkbox" name="enabled" value="1" {{if .D.Enabled}}checked{{end}}> 启用 AI 分类</label>
-  <div class="cols">
-    <label>服务类型
-      <select name="provider">
-        <option value="anthropic" {{if eq .D.Provider "anthropic"}}selected{{end}}>Claude（Anthropic API）</option>
-        <option value="openai" {{if eq .D.Provider "openai"}}selected{{end}}>OpenAI 兼容接口（其他模型 / 自建网关）</option>
-      </select></label>
-    <label>模型<input name="model" value="{{.D.Model}}" placeholder="Claude 留空则用 {{.D.DefaultModel}}"></label>
-    <label>API Key<input name="api_key" type="password" autocomplete="off" placeholder="{{if .D.HasKey}}已保存，留空不改{{else}}sk-…{{end}}"></label>
-    <label>接口地址<input name="base_url" value="{{.D.BaseURL}}" placeholder="Claude 留空；兼容接口填到 /v1 为止"></label>
+<header class="page-head">
+  <div class="titles">
+    <h1>AI 分类与广告拦截</h1>
+    <p class="sub">开启后，每封外部来信在入库前交给大模型判断类别，再按规则放进对应文件夹。分类结果同时写进邮件头 <code>X-Domailm-Category</code>，邮件客户端可以据此再过滤。AI 不可用或超时时，邮件照常进入收件箱，不会丢信。</p>
   </div>
-  <p class="hint">每封来信调用一次模型。信件量大又想省钱时，可以把模型改成 <code>claude-haiku-5-5</code>。正文超过 2 万字时只送前 2 万字，附件不会发送。</p>
-  <label>补充分类规则（可选，用自然语言写）<textarea name="extra" rows="4" placeholder="例如：来自 @mycompany.com 的一律算个人往来；招聘类邮件算广告。">{{.D.Extra}}</textarea></label>
-</section>
-<section class="card">
-  <h2>各类邮件放到哪里</h2>
-  <table class="grid">
-    <thead><tr><th>类别</th><th>放入文件夹</th></tr></thead>
-    <tbody>
-    {{range .D.Categories}}
-    <tr><td><span class="tag c-{{.ID}}">{{.Label}}</span></td>
-      <td><select name="action_{{.ID}}">{{$box := .Box}}{{range $.D.Boxes}}<option value="{{.}}" {{if eq . $box}}selected{{end}}>{{boxLabel .}}</option>{{end}}</select></td></tr>
-    {{end}}
-    </tbody>
-  </table>
-  <button class="btn primary">保存</button>
-</section>
+</header>
+
+<form method="post" action="/admin/ai" class="form">
+  <section class="card">
+    <div class="card-head">
+      <div><h2>模型</h2><p>每封来信调用一次模型。信件量大又想省钱时，可以把模型改成 <code>claude-haiku-5-5</code>。正文超过 2 万字时只送前 2 万字，附件不会发送。</p></div>
+    </div>
+    <label class="check"><input type="checkbox" name="enabled" value="1" {{if .D.Enabled}}checked{{end}}><span><b>启用 AI 分类</b></span></label>
+    <div class="fields">
+      <label>服务类型
+        <select name="provider">
+          <option value="anthropic" {{if eq .D.Provider "anthropic"}}selected{{end}}>Claude（Anthropic API）</option>
+          <option value="openai" {{if eq .D.Provider "openai"}}selected{{end}}>OpenAI 兼容接口（其他模型 / 自建网关）</option>
+        </select></label>
+      <label>模型<input name="model" value="{{.D.Model}}" placeholder="Claude 留空则用 {{.D.DefaultModel}}" spellcheck="false"></label>
+      <label>API Key<input name="api_key" type="password" autocomplete="off" placeholder="{{if .D.HasKey}}已保存，留空不改{{else}}sk-…{{end}}"></label>
+      <label>接口地址<input name="base_url" value="{{.D.BaseURL}}" placeholder="Claude 留空；兼容接口填到 /v1 为止" spellcheck="false"></label>
+    </div>
+    <label>补充分类规则<textarea name="extra" rows="4" placeholder="例如：来自 @mycompany.com 的一律算个人往来；招聘类邮件算广告。">{{.D.Extra}}</textarea>
+      <span class="help">可选，用自然语言写，优先于通用标准。</span></label>
+  </section>
+
+  <section class="card flush">
+    <div class="card-head"><div><h2>各类邮件放到哪里</h2></div></div>
+    <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>类别</th><th>放入文件夹</th></tr></thead>
+      <tbody>
+      {{range .D.Categories}}
+      <tr><td><span class="tag c-{{.ID}}">{{.Label}}</span></td>
+        <td><select name="action_{{.ID}}" aria-label="{{.Label}} 放入的文件夹">{{$box := .Box}}{{range $.D.Boxes}}<option value="{{.}}" {{if eq . $box}}selected{{end}}>{{boxLabel .}}</option>{{end}}</select></td></tr>
+      {{end}}
+      </tbody>
+    </table>
+    </div>
+  </section>
+  <div class="form-actions"><button class="btn primary">保存设置</button></div>
 </form>
 
-<section class="card" id="exceptions">
-  <h2>例外：我就想收的邮件</h2>
-  <p class="hint">比如某个品牌的促销、某一类行业资讯。命中例外的邮件直接放进你指定的文件夹，不会被当成广告收走。被判为钓鱼的邮件不受例外影响。</p>
-  <table class="grid">
-    <thead><tr><th>匹配方式</th><th>条件</th><th>放入文件夹</th><th></th></tr></thead>
+<section class="card flush" id="exceptions">
+  <div class="card-head"><div><h2>例外：我就想收的邮件</h2><p>比如某个品牌的促销、某一类行业资讯。命中例外的邮件直接放进你指定的文件夹，不会被当成广告收走。被判为钓鱼的邮件不受例外影响。</p></div></div>
+  <div class="table-wrap">
+  <table class="table">
+    <thead><tr><th>匹配方式</th><th>条件</th><th>放入文件夹</th><th class="end"><span class="sr-only">操作</span></th></tr></thead>
     <tbody>
     {{range .D.Exceptions}}
-    <tr><td><span class="tag">{{if eq .Kind "sender"}}发件人{{else}}内容{{end}}</span></td>
-      <td>{{if eq .Kind "sender"}}<span class="addr">{{.Value}}</span>{{else}}{{.Value}}{{end}}</td>
+    <tr><td><span class="pill">{{if eq .Kind "sender"}}发件人{{else}}内容{{end}}</span></td>
+      <td class="wrap">{{if eq .Kind "sender"}}<span class="addr">{{.Value}}</span>{{else}}{{.Value}}{{end}}</td>
       <td>{{boxLabel .Mailbox}}</td>
-      <td class="end"><form method="post" action="/admin/ai/exceptions/{{.ID}}/delete"><button class="btn danger small">删除</button></form></td></tr>
+      <td class="end"><form method="post" action="/admin/ai/exceptions/{{.ID}}/delete"><button class="btn sm danger">删除</button></form></td></tr>
     {{else}}
-    <tr><td colspan="4" class="muted">还没有例外，所有来信都按上面的规则处理。</td></tr>
+    <tr><td colspan="4" class="empty-row">还没有例外，所有来信都按上面的规则处理。</td></tr>
     {{end}}
     </tbody>
   </table>
-  <form method="post" action="/admin/ai/exceptions" class="stack">
-    <h3>添加例外</h3>
-    <div class="cols">
-      <label>匹配方式
-        <select name="kind">
-          <option value="topic">按内容：由 AI 判断是不是这类邮件</option>
-          <option value="sender">按发件人：不经过 AI，直接放行</option>
-        </select></label>
-      <label>放入文件夹
-        <select name="mailbox">{{range .D.Boxes}}<option value="{{.}}">{{boxLabel .}}</option>{{end}}</select></label>
-    </div>
-    <label>条件<input name="value" required maxlength="300" placeholder="相机和镜头的促销；或 news@brand.com；或 @brand.com">
-      <span class="hint">按内容：用一句话描述想收的那类邮件。按发件人：填完整地址，或用 <code>@brand.com</code> 表示整个域名（含子域）；只有通过发件验证（SPF 或 DKIM 与发件域名一致）的来信才算数，别人冒用这个地址不会被放行。</span></label>
-    <button class="btn primary">添加例外</button>
-  </form>
+  </div>
+  <div class="card-body">
+    <form method="post" action="/admin/ai/exceptions" class="form">
+      <h3 class="subhead">添加例外</h3>
+      <div class="fields">
+        <label>匹配方式
+          <select name="kind">
+            <option value="topic">按内容：由 AI 判断是不是这类邮件</option>
+            <option value="sender">按发件人：不经过 AI，直接放行</option>
+          </select></label>
+        <label>放入文件夹
+          <select name="mailbox">{{range .D.Boxes}}<option value="{{.}}">{{boxLabel .}}</option>{{end}}</select></label>
+      </div>
+      <label>条件<input name="value" required maxlength="300" placeholder="相机和镜头的促销；或 news@brand.com；或 @brand.com">
+        <span class="help">按内容：用一句话描述想收的那类邮件。按发件人：填完整地址，或用 <code>@brand.com</code> 表示整个域名（含子域）；只有通过发件验证（SPF 或 DKIM 与发件域名一致）的来信才算数，别人冒用这个地址不会被放行。</span></label>
+      <div class="form-actions"><button class="btn primary"><i class="ico i-plus"></i>添加例外</button></div>
+    </form>
+  </div>
 </section>
 
 <section class="card">
-  <h2>试一下</h2>
-  <p class="hint">用当前已保存的配置对一段示例邮件做一次分类，确认 Key 和模型可用。</p>
-  <form method="post" action="/admin/ai/test" class="stack">
-    <div class="cols">
+  <div class="card-head"><div><h2>试一下</h2><p>用当前已保存的配置对一段示例邮件做一次分类，确认 Key 和模型可用。</p></div></div>
+  <form method="post" action="/admin/ai/test" class="form">
+    <div class="fields">
       <label>发件人<input name="from" value="{{if .D.TestFrom}}{{.D.TestFrom}}{{else}}Mega Deals &lt;promo@deals.example&gt;{{end}}"></label>
       <label>主题<input name="subject" value="{{if .D.TestSubject}}{{.D.TestSubject}}{{else}}限时 5 折！全场清仓最后一天{{end}}"></label>
     </div>
     <label>正文<textarea name="body" rows="4">{{if .D.TestBody}}{{.D.TestBody}}{{else}}亲爱的用户，年终大促开始了，全场低至 5 折，点击链接立即抢购，退订请回复 TD。{{end}}</textarea></label>
-    <button class="btn">测试分类</button>
+    <div class="form-actions"><button class="btn"><i class="ico i-spark"></i>测试分类</button></div>
   </form>
   {{if .D.TestSender}}
-  <div class="reveal">命中发件人例外 <span class="addr">{{.D.TestSender.Value}}</span> → 放入「{{boxLabel .D.TestBox}}」，不调用 AI。<br>
-    <span class="muted">实际收信时还要求这封信通过发件验证。</span></div>
+  <div class="notice ok"><i class="ico i-circle-check"></i>
+    <span>命中发件人例外 <span class="addr">{{.D.TestSender.Value}}</span> → 放入「{{boxLabel .D.TestBox}}」，不调用 AI。<br><span class="muted">实际收信时还要求这封信通过发件验证。</span></span></div>
   {{else if .D.TestResult}}
-  <div class="reveal">分类结果：<span class="tag c-{{.D.TestResult.Category}}">{{categoryLabel .D.TestResult.Category}}</span>
-    → 放入「{{boxLabel .D.TestBox}}」<span class="muted">（耗时 {{.D.TestTook}}）</span><br>理由：{{.D.TestResult.Reason}}
-    {{if .D.TestResult.Rule}}<br>命中例外：{{.D.TestResult.Rule.Value}}{{end}}</div>
+  <div class="notice ok"><i class="ico i-circle-check"></i>
+    <span>分类结果 <span class="tag c-{{.D.TestResult.Category}}">{{categoryLabel .D.TestResult.Category}}</span> → 放入「{{boxLabel .D.TestBox}}」<span class="muted">（耗时 {{.D.TestTook}}）</span><br>理由：{{.D.TestResult.Reason}}
+    {{if .D.TestResult.Rule}}<br>命中例外：{{.D.TestResult.Rule.Value}}{{end}}</span></div>
   {{end}}
 </section>
 {{end}}
