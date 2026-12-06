@@ -150,8 +150,8 @@ body.app > main { margin: 8px 8px 8px 0; background: var(--panel); border: 1px s
 .crumb { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; color: var(--text-3); font-size: .9rem; font-weight: 500; }
 .crumb:hover { color: var(--text); text-decoration: none; }
 .crumb .ico { width: 15px; height: 15px; }
-.section-title { display: flex; align-items: baseline; gap: 10px; margin: 10px 0 -8px; font-size: .95rem; font-weight: 600; color: var(--text); }
-.section-title small { font-weight: 400; color: var(--text-3); font-size: .88rem; }
+.section-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 10px 0 -8px; font-size: .95rem; font-weight: 600; color: var(--text); }
+.section-title small { flex: 1 1 0; min-width: min(16em, 100%); font-weight: 400; color: var(--text-3); font-size: .88rem; }
 
 /* ---------- cards ---------- */
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; box-shadow: var(--shadow-xs); min-width: 0; }
@@ -450,6 +450,11 @@ body.bare main:has(.auth-col.wide) > .notice { max-width: none; }
 .auth-brand p { color: var(--text-2); }
 .auth-card { padding: 26px 26px 24px; gap: 18px; box-shadow: var(--shadow); }
 .auth-foot { text-align: center; color: var(--text-3); font-size: .86rem; padding: 0 12px; }
+.lang-switch { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px; color: var(--text-3); font-size: .86rem; }
+.lang-switch > .ico { width: 14px; height: 14px; margin-right: 4px; }
+.lang-switch button { min-height: 32px; padding: 4px 10px; border: 0; border-radius: 6px; background: none; font: inherit; color: var(--text-2); cursor: pointer; }
+.lang-switch button:hover { background: var(--hover); color: var(--accent); }
+.lang-switch button.on { color: var(--text); font-weight: 600; background: var(--active); }
 .steps { display: flex; gap: 6px; align-items: center; color: var(--text-3); font-size: .82rem; font-weight: 500; }
 .steps i { width: 22px; height: 4px; border-radius: 2px; background: var(--line-2); }
 .steps i.on { background: var(--accent-solid); }

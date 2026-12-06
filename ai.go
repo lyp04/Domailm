@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,7 +138,7 @@ func (a *App) Classify(ctx context.Context, in ClassifyInput) (*Classification, 
 	case "openai":
 		text, err = classifyOpenAICompatible(ctx, key, baseURL, model, system, user)
 	default:
-		return nil, fmt.Errorf("未知的 AI 服务类型 %q", provider)
+		return nil, errMsg("ai.err_provider", "provider", strconv.Quote(provider))
 	}
 	if err != nil {
 		return nil, err
@@ -156,15 +157,15 @@ func (a *App) Classify(ctx context.Context, in ClassifyInput) (*Classification, 
 func parseClassification(text string) (*Classification, error) {
 	i, j := strings.Index(text, "{"), strings.LastIndex(text, "}")
 	if i < 0 || j < i {
-		return nil, fmt.Errorf("模型没有返回 JSON：%.200s", text)
+		return nil, errMsg("ai.err_no_json", "text", fmt.Sprintf("%.200s", text))
 	}
 	var c Classification
 	if err := json.Unmarshal([]byte(text[i:j+1]), &c); err != nil {
-		return nil, fmt.Errorf("模型返回的 JSON 无法解析：%w", err)
+		return nil, errMsg("ai.err_bad_json", "err", err)
 	}
 	c.Category = strings.ToLower(strings.TrimSpace(c.Category))
-	if categoryLabel(c.Category) == "" {
-		return nil, fmt.Errorf("模型返回了未知分类 %q", c.Category)
+	if categoryKey(c.Category) == "" {
+		return nil, errMsg("ai.err_category", "category", strconv.Quote(c.Category))
 	}
 	return &c, nil
 }
@@ -223,19 +224,19 @@ func classifyAnthropic(ctx context.Context, key, baseURL, model, system, user st
 		if errors.As(err, &apiErr) {
 			switch apiErr.StatusCode {
 			case 401, 403:
-				return "", fmt.Errorf("API Key 无效或没有权限 (HTTP %d)", apiErr.StatusCode)
+				return "", errMsg("ai.err_key", "status", strconv.Itoa(apiErr.StatusCode))
 			case 404:
-				return "", fmt.Errorf("模型 %q 不存在 (HTTP 404)", model)
+				return "", errMsg("ai.err_model", "model", strconv.Quote(model))
 			case 429:
-				return "", errors.New("触发了限流 (HTTP 429)，稍后重试")
+				return "", errMsg("ai.err_rate_limited")
 			default:
-				return "", fmt.Errorf("AI 服务返回错误 (HTTP %d): %s", apiErr.StatusCode, apiErr.Error())
+				return "", errMsg("ai.err_api", "status", strconv.Itoa(apiErr.StatusCode), "err", apiErr.Error())
 			}
 		}
 		return "", err
 	}
 	if resp.StopReason == anthropic.BetaStopReasonRefusal {
-		return "", errors.New("模型拒绝处理这封邮件")
+		return "", errMsg("ai.err_refused")
 	}
 	var sb strings.Builder
 	for _, block := range resp.Content {
@@ -249,7 +250,7 @@ func classifyAnthropic(ctx context.Context, key, baseURL, model, system, user st
 // classifyOpenAICompatible talks to any service exposing the /chat/completions shape.
 func classifyOpenAICompatible(ctx context.Context, key, baseURL, model, system, user string) (string, error) {
 	if baseURL == "" || model == "" {
-		return "", errors.New("OpenAI 兼容服务需要填写接口地址和模型名")
+		return "", errMsg("ai.err_openai_config")
 	}
 	body, _ := json.Marshal(map[string]any{
 		"model": model,
@@ -274,7 +275,7 @@ func classifyOpenAICompatible(ctx context.Context, key, baseURL, model, system, 
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("AI 服务返回 HTTP %d: %.300s", resp.StatusCode, data)
+		return "", errMsg("ai.err_api", "status", strconv.Itoa(resp.StatusCode), "err", fmt.Sprintf("%.300s", data))
 	}
 	var out struct {
 		Choices []struct {
@@ -284,7 +285,7 @@ func classifyOpenAICompatible(ctx context.Context, key, baseURL, model, system, 
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil || len(out.Choices) == 0 {
-		return "", fmt.Errorf("AI 服务返回了无法识别的内容: %.300s", data)
+		return "", errMsg("ai.err_response", "text", fmt.Sprintf("%.300s", data))
 	}
 	return out.Choices[0].Message.Content, nil
 }

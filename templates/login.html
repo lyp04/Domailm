@@ -3,23 +3,24 @@
   <div class="auth-brand">
     {{template "logo"}}
     <div>
-      <h1>登录 Domailm</h1>
-      <p>网页邮箱与管理后台</p>
+      <h1>{{t "login.heading"}}</h1>
+      <p>{{t "login.tagline"}}</p>
     </div>
   </div>
   <div class="card auth-card">
     {{if .D.Local}}
     <form method="post" action="/login" class="form">
-      <label>用户名或邮箱地址<input name="username" autocomplete="username" required autofocus></label>
-      <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
-      <button class="btn primary block lg">登录</button>
+      <label>{{t "login.username"}}<input name="username" autocomplete="username" required autofocus></label>
+      <label>{{t "login.password"}}<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary block lg">{{t "login.submit"}}</button>
     </form>
     {{end}}
     {{if .D.OIDC}}
-    {{if .D.Local}}<div class="or">或</div>{{end}}
-    <a class="btn block lg" href="/auth/oidc/start"><i class="ico i-lock"></i>使用 {{.D.OIDCName}} 登录</a>
+    {{if .D.Local}}<div class="or">{{t "login.or"}}</div>{{end}}
+    <a class="btn block lg" href="/auth/oidc/start"><i class="ico i-lock"></i>{{t "login.sso" "name" .D.OIDCName}}</a>
     {{end}}
   </div>
-  <p class="auth-foot">邮件客户端（IMAP / SMTP）请使用在「设置」里生成的 App 密码，不是这里的登录密码。</p>
+  <p class="auth-foot">{{t "login.foot"}}</p>
+  {{template "langswitch" "/login"}}
 </div>
 {{end}}

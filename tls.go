@@ -142,40 +142,41 @@ func (t *tlsManager) HTTPSConfig() *tls.Config {
 	return c
 }
 
-// Status reports whether a certificate trusted by mail clients is in place for host.
-func (t *tlsManager) Status(host string) (bool, string) {
+// Status reports whether a certificate trusted by mail clients is in place for host,
+// with an explanation in language l.
+func (t *tlsManager) Status(host string, l *Locale) (bool, string) {
 	describe := func(c *tls.Certificate) (bool, string) {
 		leaf, err := x509.ParseCertificate(c.Certificate[0])
 		if err != nil {
-			return false, "证书无法解析：" + err.Error()
+			return false, l.T("tls.err_parse", "err", err)
 		}
 		if err := leaf.VerifyHostname(host); err != nil {
-			return false, fmt.Sprintf("证书不包含主机名 %s", host)
+			return false, l.T("tls.err_hostname", "host", host)
 		}
 		if time.Now().After(leaf.NotAfter) {
-			return false, "证书已于 " + leaf.NotAfter.Format("2006-01-02") + " 过期"
+			return false, l.T("tls.err_expired", "date", l.Date(leaf.NotAfter))
 		}
-		return true, fmt.Sprintf("证书有效，签发者 %s，到期 %s", leaf.Issuer.CommonName, leaf.NotAfter.Format("2006-01-02"))
+		return true, l.T("tls.ok", "issuer", leaf.Issuer.CommonName, "date", l.Date(leaf.NotAfter))
 	}
 	switch {
 	case t.app.cfg.TLSCert != "":
 		c, err := t.loadFile()
 		if c == nil {
-			return false, "证书文件读取失败：" + err.Error()
+			return false, l.T("tls.err_file", "err", err)
 		}
 		return describe(c)
 	case t.acm != nil:
 		data, err := t.acm.Cache.Get(context.Background(), host)
 		if errors.Is(err, autocert.ErrCacheMiss) || err != nil {
-			return false, "Let's Encrypt 证书尚未签发：主机名的 A 记录生效且 80/443 端口可从公网访问后，首次 TLS 连接时会自动申请"
+			return false, l.T("tls.err_acme_pending")
 		}
 		_ = data
 		c, err := t.acm.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
 		if err != nil {
-			return false, "证书获取失败：" + err.Error()
+			return false, l.T("tls.err_acme", "err", err)
 		}
 		return describe(c)
 	default:
-		return false, "当前使用自签名证书，邮件客户端会报证书不受信任。启动时加 -autocert，或用 -tls-cert / -tls-key 指定证书"
+		return false, l.T("tls.self_signed")
 	}
 }

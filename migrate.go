@@ -112,6 +112,10 @@ CREATE TABLE mta_sts_cache (
   expires_at INTEGER NOT NULL
 );
 `},
+	{name: "per-user UI language", sql: `
+-- A BCP 47 tag such as en or zh-CN; empty follows the browser.
+ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT '';
+`},
 }
 
 // schemaVersion is the version a database has after all migrations ran.

@@ -16,11 +16,11 @@ func redirectBack(w http.ResponseWriter, r *http.Request, to string) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-func (a *App) result(w http.ResponseWriter, r *http.Request, to string, err error, okMsg string) {
+func (a *App) result(w http.ResponseWriter, r *http.Request, c *reqCtx, to string, err error, okMsg string) {
 	if err != nil {
-		msg := err.Error()
+		msg := c.L.Err(err)
 		if strings.Contains(msg, "UNIQUE constraint") {
-			msg = "已经存在同名的记录"
+			msg = c.T("err.duplicate")
 		}
 		a.setFlash(w, "err", msg)
 	} else if okMsg != "" {
@@ -33,11 +33,12 @@ func (a *App) result(w http.ResponseWriter, r *http.Request, to string, err erro
 
 func (a *App) renderSettings(w http.ResponseWriter, r *http.Request, c *reqCtx, newPassword string) {
 	pws, _ := a.store.AppPasswords(c.User.ID)
-	a.render(w, r, c, "settings", &pageData{Title: "个人设置", Nav: "settings", D: map[string]any{
+	a.render(w, r, c, "settings", &pageData{Title: c.T("settings.title"), Nav: "settings", D: map[string]any{
 		"AppPasswords": pws, "Hostname": a.Hostname(), "OIDC": a.oidcConfigured(),
 		"OIDCName": a.store.GetDefault("oidc_name", "SSO"), "Linked": c.User.OIDCSub != "",
 		"HasPassword": c.User.PasswordHash != "", "Local": a.localLoginEnabled(),
 		"NewPassword": newPassword, // shown exactly once, right after creation
+		"Languages":   languages,
 	}})
 }
 
@@ -48,47 +49,47 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 func (a *App) handleSettingsAccount(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	_, addr := parseOneAddr(r.FormValue("default_address"))
 	if addr == "" || !a.store.CanSendAs(c.User, addr) {
-		a.setFlash(w, "err", "默认发件地址必须是你有权使用的地址")
+		a.setFlash(w, "err", c.T("settings.err_default_address"))
 		redirectBack(w, r, "/settings")
 		return
 	}
 	c.User.DisplayName = strings.TrimSpace(r.FormValue("display_name"))
 	c.User.DefaultAddress = addr
 	c.User.RewriteReplyFrom = r.FormValue("rewrite_reply_from") == "1"
-	a.result(w, r, "/settings", a.store.UpdateUser(c.User), "已保存")
+	a.result(w, r, c, "/settings", a.store.UpdateUser(c.User), c.T("flash.saved"))
 }
 
 func (a *App) handleSettingsPassword(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	if c.User.PasswordHash != "" && bcrypt.CompareHashAndPassword([]byte(c.User.PasswordHash), []byte(r.FormValue("current"))) != nil {
-		a.setFlash(w, "err", "当前密码不对")
+		a.setFlash(w, "err", c.T("settings.err_current_password"))
 		redirectBack(w, r, "/settings")
 		return
 	}
 	if len(r.FormValue("new")) < 10 {
-		a.setFlash(w, "err", "新密码至少 10 位")
+		a.setFlash(w, "err", c.T("settings.err_new_password_short"))
 		redirectBack(w, r, "/settings")
 		return
 	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte(r.FormValue("new")), bcrypt.DefaultCost)
 	c.User.PasswordHash = string(hash)
-	a.result(w, r, "/settings", a.store.UpdateUser(c.User), "密码已修改")
+	a.result(w, r, c, "/settings", a.store.UpdateUser(c.User), c.T("settings.password_changed"))
 }
 
 func (a *App) handleAppPasswordCreate(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	name := strings.TrimSpace(r.FormValue("name"))
 	if name == "" {
-		name = "未命名设备"
+		name = c.T("settings.app_pw.unnamed")
 	}
 	pw, err := a.store.CreateAppPassword(c.User.ID, name)
 	if err != nil {
-		a.result(w, r, "/settings", err, "")
+		a.result(w, r, c, "/settings", err, "")
 		return
 	}
 	a.renderSettings(w, r, c, pw)
 }
 
 func (a *App) handleAppPasswordDelete(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	a.result(w, r, "/settings#app-passwords", a.store.DeleteAppPassword(c.User.ID, formID(r, "id")), "已撤销，该密码立即失效")
+	a.result(w, r, c, "/settings#app-passwords", a.store.DeleteAppPassword(c.User.ID, formID(r, "id")), c.T("settings.app_pw.revoked"))
 }
 
 // ---------- domains & DNS ----------
@@ -96,19 +97,19 @@ func (a *App) handleAppPasswordDelete(w http.ResponseWriter, r *http.Request, c 
 func (a *App) handleDomains(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	ds, _ := a.store.Domains()
 	us, _ := a.store.Users()
-	a.render(w, r, c, "domains", &pageData{Title: "域名", Nav: "domains", D: map[string]any{"Domains": ds, "Users": us}})
+	a.render(w, r, c, "domains", &pageData{Title: c.T("nav.domains"), Nav: "domains", D: map[string]any{"Domains": ds, "Users": us}})
 }
 
 func (a *App) handleDomainCreate(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	name := strings.ToLower(strings.TrimSpace(r.FormValue("name")))
 	if !validDomain(name) {
-		a.setFlash(w, "err", "域名格式不对，例如 example.com")
+		a.setFlash(w, "err", c.T("err.domain_invalid"))
 		redirectBack(w, r, "/admin/domains")
 		return
 	}
 	d, err := a.createDomain(name, c.User.ID, r.FormValue("include_subdomains") == "1")
 	if err != nil {
-		a.result(w, r, "/admin/domains", err, "")
+		a.result(w, r, c, "/admin/domains", err, "")
 		return
 	}
 	redirectBack(w, r, fmt.Sprintf("/admin/domains/%d", d.ID))
@@ -120,8 +121,8 @@ func (a *App) handleDomainDNS(w http.ResponseWriter, r *http.Request, c *reqCtx)
 		http.NotFound(w, r)
 		return
 	}
-	recs := a.CheckDNS(r.Context(), d)
-	probes := a.CheckConnectivity(r.Context())
+	recs := a.CheckDNS(r.Context(), d, c.L)
+	probes := a.CheckConnectivity(r.Context(), c.L)
 	ready, todo := 0, 0
 	for _, rec := range recs {
 		if rec.Optional {
@@ -134,7 +135,7 @@ func (a *App) handleDomainDNS(w http.ResponseWriter, r *http.Request, c *reqCtx)
 		}
 	}
 	us, _ := a.store.Users()
-	a.render(w, r, c, "dns", &pageData{Title: d.Name + " 的 DNS", Nav: "domains", D: map[string]any{
+	a.render(w, r, c, "dns", &pageData{Title: c.T("dns.title", "domain", d.Name), Nav: "domains", D: map[string]any{
 		"Domain": d, "Records": recs, "Probes": probes, "Ready": ready, "Todo": todo, "Required": ready + todo, "Users": us,
 		"Hostname": a.Hostname(), "Checked": time.Now(),
 	}})
@@ -150,18 +151,18 @@ func (a *App) handleDomainUpdate(w http.ResponseWriter, r *http.Request, c *reqC
 	if owner := formID(r, "owner_id"); owner != 0 {
 		d.OwnerID = owner
 	}
-	a.result(w, r, fmt.Sprintf("/admin/domains/%d", d.ID), a.store.UpdateDomain(d), "已保存")
+	a.result(w, r, c, fmt.Sprintf("/admin/domains/%d", d.ID), a.store.UpdateDomain(d), c.T("flash.saved"))
 }
 
 func (a *App) handleDomainDelete(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	a.result(w, r, "/admin/domains", a.store.DeleteDomain(formID(r, "id")), "域名已移除（已收到的邮件保留）")
+	a.result(w, r, c, "/admin/domains", a.store.DeleteDomain(formID(r, "id")), c.T("dns.removed"))
 }
 
 // ---------- users ----------
 
 func (a *App) handleUsers(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	us, _ := a.store.Users()
-	a.render(w, r, c, "users", &pageData{Title: "用户", Nav: "users", D: map[string]any{"Users": us, "OIDC": a.oidcConfigured()}})
+	a.render(w, r, c, "users", &pageData{Title: c.T("nav.users"), Nav: "users", D: map[string]any{"Users": us, "OIDC": a.oidcConfigured()}})
 }
 
 func (a *App) handleUserCreate(w http.ResponseWriter, r *http.Request, c *reqCtx) {
@@ -175,17 +176,17 @@ func (a *App) handleUserCreate(w http.ResponseWriter, r *http.Request, c *reqCtx
 	pw := r.FormValue("password")
 	switch {
 	case u.Username == "" || strings.ContainsAny(u.Username, " @"):
-		a.setFlash(w, "err", "用户名不能为空，也不能包含空格或 @")
+		a.setFlash(w, "err", c.T("err.username_invalid"))
 	case pw == "" && u.OIDCMatch == "":
-		a.setFlash(w, "err", "至少要设置密码或 SSO 账号其中一项，否则这个用户无法登录")
+		a.setFlash(w, "err", c.T("users.err_no_login"))
 	case pw != "" && len(pw) < 10:
-		a.setFlash(w, "err", "密码至少 10 位")
+		a.setFlash(w, "err", c.T("err.password_short"))
 	default:
 		if pw != "" {
 			hash, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 			u.PasswordHash = string(hash)
 		}
-		a.result(w, r, "/admin/users", a.store.CreateUser(u), "用户已创建。别忘了在「收信规则」里把地址或子域分配给 TA")
+		a.result(w, r, c, "/admin/users", a.store.CreateUser(u), c.T("users.created"))
 		return
 	}
 	redirectBack(w, r, "/admin/users")
@@ -207,24 +208,24 @@ func (a *App) handleUserUpdate(w http.ResponseWriter, r *http.Request, c *reqCtx
 	}
 	if pw := r.FormValue("password"); pw != "" {
 		if len(pw) < 10 {
-			a.setFlash(w, "err", "密码至少 10 位")
+			a.setFlash(w, "err", c.T("err.password_short"))
 			redirectBack(w, r, "/admin/users")
 			return
 		}
 		hash, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 		u.PasswordHash = string(hash)
 	}
-	a.result(w, r, "/admin/users", a.store.UpdateUser(u), "已保存")
+	a.result(w, r, c, "/admin/users", a.store.UpdateUser(u), c.T("flash.saved"))
 }
 
 func (a *App) handleUserDelete(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	id := formID(r, "id")
 	if id == c.User.ID {
-		a.setFlash(w, "err", "不能删除自己")
+		a.setFlash(w, "err", c.T("users.err_delete_self"))
 		redirectBack(w, r, "/admin/users")
 		return
 	}
-	a.result(w, r, "/admin/users", a.store.DeleteUser(id), "用户及其邮件已删除")
+	a.result(w, r, c, "/admin/users", a.store.DeleteUser(id), c.T("users.deleted"))
 }
 
 // ---------- routes ----------
@@ -236,7 +237,7 @@ func (a *App) checkPattern(p string) (string, error) {
 	}
 	host := p[strings.LastIndex(p, "@")+1:]
 	if d, _ := a.store.FindDomain(host); d == nil {
-		return "", fmt.Errorf("%s 不在已添加的域名之下，请先添加域名", host)
+		return "", errMsg("routes.err_unknown_domain", "domain", host)
 	}
 	return p, nil
 }
@@ -245,7 +246,7 @@ func (a *App) handleRoutes(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	rs, _ := a.store.Routes()
 	us, _ := a.store.Users()
 	ds, _ := a.store.Domains()
-	a.render(w, r, c, "routes", &pageData{Title: "收信规则", Nav: "routes", D: map[string]any{"Routes": rs, "Users": us, "Domains": ds}})
+	a.render(w, r, c, "routes", &pageData{Title: c.T("nav.routes"), Nav: "routes", D: map[string]any{"Routes": rs, "Users": us, "Domains": ds}})
 }
 
 func (a *App) handleRouteCreate(w http.ResponseWriter, r *http.Request, c *reqCtx) {
@@ -253,24 +254,24 @@ func (a *App) handleRouteCreate(w http.ResponseWriter, r *http.Request, c *reqCt
 	if err == nil {
 		err = a.store.CreateRoute(p, formID(r, "user_id"), r.FormValue("keep_owner_copy") == "1")
 	}
-	a.result(w, r, "/admin/routes", err, "规则已添加")
+	a.result(w, r, c, "/admin/routes", err, c.T("routes.added"))
 }
 
 func (a *App) handleRouteDelete(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	a.result(w, r, "/admin/routes", a.store.DeleteRoute(formID(r, "id")), "规则已删除，这些地址的新邮件回到域名所有者")
+	a.result(w, r, c, "/admin/routes", a.store.DeleteRoute(formID(r, "id")), c.T("routes.deleted"))
 }
 
 // ---------- auto-replies ----------
 
 func (a *App) handleAutoReplies(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	list, _ := a.store.AutoReplies()
-	a.render(w, r, c, "autoreply", &pageData{Title: "自动回复", Nav: "autoreply", D: map[string]any{"List": list}})
+	a.render(w, r, c, "autoreply", &pageData{Title: c.T("nav.autoreply"), Nav: "autoreply", D: map[string]any{"List": list}})
 }
 
 func (a *App) handleAutoReplySave(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	p, err := a.checkPattern(r.FormValue("pattern"))
 	if err == nil && strings.TrimSpace(r.FormValue("body")) == "" {
-		err = fmt.Errorf("回复内容不能为空")
+		err = errMsg("autoreply.err_body_empty")
 	}
 	if err == nil {
 		hours, _ := strconv.Atoi(r.FormValue("interval_hours"))
@@ -280,23 +281,23 @@ func (a *App) handleAutoReplySave(w http.ResponseWriter, r *http.Request, c *req
 		err = a.store.SaveAutoReply(&AutoReply{ID: formID(r, "id"), Pattern: p, Enabled: r.FormValue("enabled") == "1",
 			Subject: strings.TrimSpace(r.FormValue("subject")), Body: r.FormValue("body"), IntervalHours: hours})
 	}
-	a.result(w, r, "/admin/autoreply", err, "已保存")
+	a.result(w, r, c, "/admin/autoreply", err, c.T("flash.saved"))
 }
 
 func (a *App) handleAutoReplyDelete(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	a.result(w, r, "/admin/autoreply", a.store.DeleteAutoReply(formID(r, "id")), "已删除")
+	a.result(w, r, c, "/admin/autoreply", a.store.DeleteAutoReply(formID(r, "id")), c.T("flash.deleted"))
 }
 
 // ---------- AI ----------
 
 type categoryView struct {
-	ID, Label, Box string
+	ID, Box string
 }
 
 func (a *App) aiData() map[string]any {
 	var cats []categoryView
 	for _, cat := range categories {
-		cats = append(cats, categoryView{cat.ID, cat.Label, a.mailboxFor(cat.ID)})
+		cats = append(cats, categoryView{cat.ID, a.mailboxFor(cat.ID)})
 	}
 	rules, _ := a.store.AIExceptions()
 	return map[string]any{
@@ -309,7 +310,7 @@ func (a *App) aiData() map[string]any {
 }
 
 func (a *App) handleAI(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	a.render(w, r, c, "ai", &pageData{Title: "AI 分类", Nav: "ai", D: a.aiData()})
+	a.render(w, r, c, "ai", &pageData{Title: c.T("nav.ai"), Nav: "ai", D: a.aiData()})
 }
 
 func (a *App) handleAISave(w http.ResponseWriter, r *http.Request, c *reqCtx) {
@@ -326,7 +327,7 @@ func (a *App) handleAISave(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 			a.store.Set("ai_action_"+cat.ID, box)
 		}
 	}
-	a.result(w, r, "/admin/ai", nil, "已保存")
+	a.result(w, r, c, "/admin/ai", nil, c.T("flash.saved"))
 }
 
 func (a *App) handleAITest(w http.ResponseWriter, r *http.Request, c *reqCtx) {
@@ -334,7 +335,7 @@ func (a *App) handleAITest(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	defer cancel()
 	d := a.aiData()
 	d["TestFrom"], d["TestSubject"], d["TestBody"] = r.FormValue("from"), r.FormValue("subject"), r.FormValue("body")
-	pd := &pageData{Title: "AI 分类", Nav: "ai", D: d}
+	pd := &pageData{Title: c.T("nav.ai"), Nav: "ai", D: d}
 	start := time.Now()
 	rules, _ := a.store.AIExceptions()
 	_, fromAddr := parseOneAddr(r.FormValue("from"))
@@ -345,7 +346,7 @@ func (a *App) handleAITest(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	}
 	res, err := a.Classify(ctx, ClassifyInput{From: r.FormValue("from"), To: c.User.DefaultAddress, Subject: r.FormValue("subject"), Auth: "（测试，未验证）", Text: r.FormValue("body")})
 	if err != nil {
-		pd.Error = "测试失败：" + err.Error()
+		pd.Error = c.T("ai.test_failed", "err", err)
 	} else {
 		d["TestResult"] = res
 		d["TestBox"] = a.mailboxFor(res.Category)
@@ -365,36 +366,36 @@ func (a *App) handleAIExceptionCreate(w http.ResponseWriter, r *http.Request, c 
 	var err error
 	switch {
 	case e.Value == "":
-		err = fmt.Errorf("例外内容不能为空")
+		err = errMsg("ai.err_exception_empty")
 	case e.Kind == "sender":
 		e.Value = strings.ToLower(e.Value)
 		if !strings.Contains(e.Value, "@") {
 			e.Value = "@" + e.Value
 		}
 		if host := e.Value[strings.LastIndex(e.Value, "@")+1:]; !validDomain(host) || strings.Count(e.Value, "@") != 1 {
-			err = fmt.Errorf("发件人应为 name@example.com，或用 @example.com 表示整个域名")
+			err = errMsg("ai.err_exception_sender")
 		}
 	case e.Kind == "topic":
 		if len([]rune(e.Value)) > 300 {
-			err = fmt.Errorf("描述请控制在 300 字以内")
+			err = errMsg("ai.err_exception_long")
 		}
 	default:
-		err = fmt.Errorf("未知的例外类型")
+		err = errMsg("ai.err_exception_kind")
 	}
 	if err == nil {
 		err = a.store.CreateAIException(e)
 	}
-	a.result(w, r, "/admin/ai#exceptions", err, "例外已添加")
+	a.result(w, r, c, "/admin/ai#exceptions", err, c.T("ai.exception_added"))
 }
 
 func (a *App) handleAIExceptionDelete(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	a.result(w, r, "/admin/ai#exceptions", a.store.DeleteAIException(formID(r, "id")), "例外已删除")
+	a.result(w, r, c, "/admin/ai#exceptions", a.store.DeleteAIException(formID(r, "id")), c.T("ai.exception_deleted"))
 }
 
 // ---------- OIDC ----------
 
 func (a *App) handleOIDCSettings(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	a.render(w, r, c, "oidc", &pageData{Title: "SSO 登录", Nav: "oidc", D: map[string]any{
+	a.render(w, r, c, "oidc", &pageData{Title: c.T("nav.oidc"), Nav: "oidc", D: map[string]any{
 		"Issuer": a.store.Get("oidc_issuer"), "ClientID": a.store.Get("oidc_client_id"), "HasSecret": a.store.Get("oidc_client_secret") != "",
 		"Scopes": a.store.GetDefault("oidc_scopes", "openid profile email"), "Name": a.store.GetDefault("oidc_name", "SSO"),
 		"Callback": a.publicURL(r) + "/auth/oidc/callback", "LocalDisabled": a.store.Get("local_login_disabled") == "1",
@@ -407,7 +408,7 @@ func (a *App) handleOIDCSave(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 	disable := r.FormValue("local_login_disabled") == "1"
 	if disable && c.Via != "oidc" {
 		// Only someone who has proven that SSO works for them may turn passwords off.
-		a.setFlash(w, "err", "要关闭密码登录，请先用 SSO 登录一次，再回到这里操作，避免把自己锁在外面")
+		a.setFlash(w, "err", c.T("oidc.err_disable_needs_sso"))
 		redirectBack(w, r, "/admin/oidc")
 		return
 	}
@@ -424,18 +425,18 @@ func (a *App) handleOIDCSave(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 		if _, _, err := a.oidcSetup(ctx, r); err != nil {
-			a.setFlash(w, "err", "已保存，但无法从该地址读取 OIDC 配置："+err.Error())
+			a.setFlash(w, "err", c.T("oidc.err_discovery", "err", err))
 			redirectBack(w, r, "/admin/oidc")
 			return
 		}
 	}
-	a.result(w, r, "/admin/oidc", nil, "已保存，OIDC 发现文档读取正常")
+	a.result(w, r, c, "/admin/oidc", nil, c.T("oidc.saved"))
 }
 
 // ---------- system ----------
 
 func (a *App) handleSystem(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	a.render(w, r, c, "system", &pageData{Title: "系统设置", Nav: "system", D: map[string]any{
+	a.render(w, r, c, "system", &pageData{Title: c.T("nav.system"), Nav: "system", D: map[string]any{
 		"Hostname": a.Hostname(), "IPv4": a.store.Get("public_ipv4"), "IPv6": a.store.Get("public_ipv6"),
 		"PublicURL": a.store.Get("public_url"), "DNS": a.store.GetDefault("dns_resolver", "1.1.1.1:53,8.8.8.8:53"),
 		"RelayHost": a.store.Get("relay_host"), "RelayUser": a.store.Get("relay_user"), "HasRelayPass": a.store.Get("relay_pass") != "",
@@ -449,13 +450,13 @@ func (a *App) handleSystemSave(w http.ResponseWriter, r *http.Request, c *reqCtx
 	ip4, ip6 := strings.TrimSpace(r.FormValue("ipv4")), strings.TrimSpace(r.FormValue("ipv6"))
 	switch {
 	case !validDomain(host):
-		a.setFlash(w, "err", "主机名格式不对，例如 mail.example.com")
+		a.setFlash(w, "err", c.T("err.hostname_invalid"))
 	case ip4 != "" && (net.ParseIP(ip4) == nil || net.ParseIP(ip4).To4() == nil):
-		a.setFlash(w, "err", "IPv4 地址格式不对")
+		a.setFlash(w, "err", c.T("system.err_ipv4"))
 	case ip6 != "" && (net.ParseIP(ip6) == nil || net.ParseIP(ip6).To4() != nil):
-		a.setFlash(w, "err", "IPv6 地址格式不对")
+		a.setFlash(w, "err", c.T("system.err_ipv6"))
 	case strings.TrimSpace(r.FormValue("send_limit")) != "" && !isUint(strings.TrimSpace(r.FormValue("send_limit"))):
-		a.setFlash(w, "err", "发信频率限制必须是非负整数")
+		a.setFlash(w, "err", c.T("system.err_send_limit"))
 	default:
 		pick := func(v string, allowed ...string) string {
 			for _, x := range allowed {
@@ -489,7 +490,7 @@ func (a *App) handleSystemSave(w http.ResponseWriter, r *http.Request, c *reqCtx
 		if r.FormValue("relay_host") == "" {
 			a.store.Set("relay_pass", "")
 		}
-		a.setFlash(w, "ok", "已保存")
+		a.setFlash(w, "ok", c.T("flash.saved"))
 	}
 	redirectBack(w, r, "/admin/system")
 }
@@ -501,5 +502,5 @@ func isUint(s string) bool {
 
 func (a *App) handleQueue(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	list, _ := a.store.RecentOutbound(100)
-	a.render(w, r, c, "queue", &pageData{Title: "发信队列", Nav: "queue", D: map[string]any{"List": list}})
+	a.render(w, r, c, "queue", &pageData{Title: c.T("nav.queue"), Nav: "queue", D: map[string]any{"List": list}})
 }

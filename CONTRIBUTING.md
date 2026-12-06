@@ -57,10 +57,37 @@ Beyond the automated checks:
   prefer well-maintained, pure-Go modules.
 - **Web UI.** No inline scripts or styles (the CSP forbids them), no external resources,
   must work without JavaScript, keyboard-accessible, readable in light and dark mode and at
-  375 px width. User-facing text is currently Chinese; keep wording consistent with the
-  existing pages.
+  375 px width, in every language. User-facing text goes through the message catalogs
+  (see [below](#user-facing-text-and-translations)).
 - **Documentation.** User-visible changes update `README.md` **and** `README.zh-CN.md`,
   and add a line to `CHANGELOG.md` under *Unreleased*.
+
+## User-facing text and translations
+
+The web UI's text lives in message catalogs, one JSON file per language in `locales/`
+(`en.json`, `zh-CN.json`), keyed by message ID such as `settings.title`. Templates write
+`{{t "settings.title"}}`, handlers `c.T("settings.title")`. Errors meant for the person
+using the UI are made with `errMsg("key", ...)`: their `Error()` is English, for logs,
+and pages show them in the reader's language. Text kept in the database for later display
+is stored with `storedMsg(...)` and translated when shown.
+
+- Add every new message to **all** catalogs. `TestCatalogComplete` fails when a message is
+  missing from a catalog, is never used, or has different placeholders in different
+  languages.
+- Placeholders are written `{name}` and filled from name/value pairs:
+  `{{t "mail.to" "to" .D.To}}`.
+- Only messages whose ID ends in `_html` may contain markup; the values filled into them
+  are escaped. All other messages are plain text.
+- A count can choose between `{"one": "...", "other": "..."}`: the `one` form is used when
+  `n` is 1. Pass large numbers through `num` first so they get the language's separators.
+- `fmt.*` entries hold each language's date layouts (Go reference time) and separators.
+- English is the reference and the fallback. It uses British spelling, as the README does,
+  and the README's names for pages. Keep wording consistent with the existing pages.
+- SMTP replies, log lines and the command line stay in English and do not use the
+  catalogs.
+- To add a language, copy `locales/en.json` to `locales/<BCP 47 tag>.json` and translate
+  it, including `lang.name` (the language's own name) and the `fmt.*` entries. It shows up
+  in the language menus without code changes.
 
 ## Database migrations
 

@@ -25,26 +25,43 @@ var staticFS embed.FS
 
 const sessionCookie = "domailm_session"
 
-var templates map[string]*template.Template
+// templates holds every page once per language: templates[lang][page].
+var templates map[string]map[string]*template.Template
+
+// localeFuncs are the template functions that depend on the language.
+func localeFuncs(l *Locale) template.FuncMap {
+	return template.FuncMap{
+		"t":         l.tmpl,
+		"lang":      func() string { return l.Tag },
+		"languages": func() []*Locale { return languages },
+		"fmtTime":   l.Time,
+		"fullTime":  l.FullTime,
+		"num": func(v any) string {
+			switch n := v.(type) {
+			case int:
+				return l.Num(int64(n))
+			case int64:
+				return l.Num(n)
+			case uint32:
+				return l.Num(int64(n))
+			}
+			return fmt.Sprint(v)
+		},
+		"stored":    l.Stored,
+		"list":      func(items []string) string { return strings.Join(items, l.T("fmt.list_sep")) },
+		"boxLabel":  l.boxLabel,
+		"banReason": l.banReason,
+		"categoryLabel": func(id string) string {
+			if k := categoryKey(id); k != "" {
+				return l.T(k)
+			}
+			return ""
+		},
+	}
+}
 
 var funcs = template.FuncMap{
-	"fmtTime": func(t time.Time) string {
-		if t.IsZero() {
-			return "—"
-		}
-		if time.Since(t) < 24*time.Hour && t.Day() == time.Now().Day() {
-			return t.Format("15:04")
-		}
-		if t.Year() == time.Now().Year() {
-			return t.Format("01-02 15:04")
-		}
-		return t.Format("2006-01-02")
-	},
-	"fullTime":      func(t time.Time) string { return t.Format("2006-01-02 15:04:05 -0700") },
-	"categoryLabel": categoryLabel,
-	"contains":      strings.Contains,
-	"banReason":     banReason,
-	"boxLabel":      boxLabel,
+	"contains": strings.Contains,
 	"boxIcon": func(name string) string {
 		if i, ok := boxIcons[name]; ok {
 			return i
@@ -84,37 +101,51 @@ var funcs = template.FuncMap{
 	},
 }
 
-var boxLabels = map[string]string{"INBOX": "收件箱", "Sent": "已发送", "Drafts": "草稿", "Junk": "垃圾邮件",
-	"Trash": "废纸篓", "Archive": "归档", "Promotions": "广告推广"}
+var boxLabels = map[string]string{"INBOX": "box.inbox", "Sent": "box.sent", "Drafts": "box.drafts", "Junk": "box.junk",
+	"Trash": "box.trash", "Archive": "box.archive", "Promotions": "box.promotions"}
 
 var boxIcons = map[string]string{"INBOX": "inbox", "Sent": "sent", "Drafts": "drafts", "Junk": "junk",
 	"Trash": "trash", "Archive": "archive", "Promotions": "promo"}
 
 func urlQueryEscape(v string) string { return url.QueryEscape(v) }
 
-func boxLabel(name string) string {
-	if l, ok := boxLabels[name]; ok {
-		return l
+// boxLabel is the name shown for a mailbox: translated for the standard ones.
+func (l *Locale) boxLabel(name string) string {
+	if k, ok := boxLabels[name]; ok {
+		return l.T(k)
 	}
 	return name
 }
 
 func loadTemplates() {
-	templates = map[string]*template.Template{}
+	templates = map[string]map[string]*template.Template{}
 	pages, _ := fs.Glob(templateFS, "templates/*.html")
-	for _, p := range pages {
-		name := strings.TrimSuffix(strings.TrimPrefix(p, "templates/"), ".html")
-		if name == "layout" {
-			continue
+	for _, l := range languages {
+		set := map[string]*template.Template{}
+		for _, p := range pages {
+			name := strings.TrimSuffix(strings.TrimPrefix(p, "templates/"), ".html")
+			if name == "layout" {
+				continue
+			}
+			set[name] = template.Must(template.New("layout.html").Funcs(funcs).Funcs(localeFuncs(l)).ParseFS(templateFS, "templates/layout.html", p))
 		}
-		templates[name] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", p))
+		templates[l.Tag] = set
 	}
 }
 
-// reqCtx carries the signed-in user through a request.
+// reqCtx carries the signed-in user, if any, and the language through a request.
 type reqCtx struct {
 	User *User
-	Via  string // how the session was created: "password" or "oidc"
+	Via  string  // how the session was created: "password" or "oidc"
+	L    *Locale // the language of the response
+}
+
+// T returns a message in the request's language.
+func (c *reqCtx) T(key string, args ...any) string { return c.L.T(key, args...) }
+
+// guest is the context of a request from someone who is not signed in.
+func (a *App) guest(r *http.Request) *reqCtx {
+	return &reqCtx{L: a.requestLocale(r, nil)}
 }
 
 type boxView struct {
@@ -163,7 +194,7 @@ func (a *App) setFlash(w http.ResponseWriter, kind, msg string) {
 }
 
 func (a *App) render(w http.ResponseWriter, r *http.Request, c *reqCtx, name string, pd *pageData) {
-	if c != nil {
+	if c.User != nil {
 		pd.User = c.User
 		if mbs, err := a.store.Mailboxes(c.User.ID); err == nil {
 			for _, mb := range mbs {
@@ -185,7 +216,7 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, c *reqCtx, name str
 		}
 		http.SetCookie(w, &http.Cookie{Name: "domailm_flash", Path: "/", MaxAge: -1})
 	}
-	t, ok := templates[name]
+	t, ok := templates[c.L.Tag][name]
 	if !ok {
 		http.Error(w, "template not found: "+name, 500)
 		return
@@ -194,6 +225,8 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, c *reqCtx, name str
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Language", c.L.Tag)
+	w.Header().Add("Vary", "Accept-Language, Cookie")
 	if err := t.Execute(w, pd); err != nil {
 		log.Printf("render %s: %v", name, err)
 	}
@@ -210,7 +243,7 @@ func (a *App) currentUser(r *http.Request) *reqCtx {
 	if err != nil || u == nil {
 		return nil
 	}
-	return &reqCtx{User: u, Via: via}
+	return &reqCtx{User: u, Via: via, L: a.requestLocale(r, u)}
 }
 
 func (a *App) auth(h handler) http.HandlerFunc {
@@ -231,7 +264,7 @@ func (a *App) auth(h handler) http.HandlerFunc {
 func (a *App) admin(h handler) http.HandlerFunc {
 	return a.auth(func(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 		if !c.User.IsAdmin {
-			http.Error(w, "需要管理员权限", http.StatusForbidden)
+			http.Error(w, c.T("err.admin_only"), http.StatusForbidden)
 			return
 		}
 		h(w, r, c)
@@ -300,6 +333,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /login", a.handleLoginForm)
 	mux.HandleFunc("POST /login", a.handleLogin)
 	mux.HandleFunc("POST /logout", a.handleLogout)
+	mux.HandleFunc("POST /lang", a.handleLang)
 	mux.HandleFunc("GET /auth/oidc/start", a.handleOIDCStart)
 	mux.HandleFunc("GET /auth/oidc/callback", a.handleOIDCCallback)
 
@@ -448,18 +482,20 @@ func (a *App) handleSetupForm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
+	c := a.guest(r)
 	if !a.setupAllowed(r) {
-		a.render(w, r, nil, "setup", &pageData{Title: "初始化", D: map[string]any{"NeedToken": true}})
+		a.render(w, r, c, "setup", &pageData{Title: c.T("setup.title"), D: map[string]any{"NeedToken": true}})
 		return
 	}
-	a.render(w, r, nil, "setup", &pageData{Title: "初始化", D: map[string]any{
+	a.render(w, r, c, "setup", &pageData{Title: c.T("setup.title"), D: map[string]any{
 		"Token": r.FormValue("token"), "IP": guessPublicIP(r), "Sub": true,
 	}})
 }
 
 func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
+	c := a.guest(r)
 	if !a.setupAllowed(r) {
-		http.Error(w, "设置链接无效或已经完成初始化", http.StatusForbidden)
+		http.Error(w, c.T("err.setup_link_invalid"), http.StatusForbidden)
 		return
 	}
 	f := map[string]any{
@@ -470,47 +506,47 @@ func (a *App) handleSetup(w http.ResponseWriter, r *http.Request) {
 		"IP":          strings.TrimSpace(r.FormValue("ipv4")), "Sub": r.FormValue("include_subdomains") == "1",
 	}
 	fail := func(msg string) {
-		a.render(w, r, nil, "setup", &pageData{Title: "初始化", Error: msg, D: f})
+		a.render(w, r, c, "setup", &pageData{Title: c.T("setup.title"), Error: msg, D: f})
 	}
 	username, domain, hostname, ip := f["Username"].(string), f["Domain"].(string), f["Hostname"].(string), f["IP"].(string)
 	password := r.FormValue("password")
 	switch {
 	case username == "" || strings.ContainsAny(username, " @"):
-		fail("用户名不能为空，也不能包含空格或 @")
+		fail(c.T("err.username_invalid"))
 		return
 	case len(password) < 10:
-		fail("密码至少 10 位")
+		fail(c.T("err.password_short"))
 		return
 	case !validDomain(domain):
-		fail("域名格式不对，例如 example.com")
+		fail(c.T("err.domain_invalid"))
 		return
 	case ip != "" && net.ParseIP(ip) == nil:
-		fail("IP 地址格式不对")
+		fail(c.T("err.ip_invalid"))
 		return
 	}
 	if hostname == "" {
 		hostname = "mail." + domain
 	}
 	if !validDomain(hostname) {
-		fail("邮件服务器主机名格式不对，例如 mail.example.com")
+		fail(c.T("err.hostname_invalid"))
 		return
 	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	u := &User{Username: username, DisplayName: f["DisplayName"].(string), DefaultAddress: username + "@" + domain, PasswordHash: string(hash), IsAdmin: true}
 	if err := a.store.CreateUser(u); err != nil {
-		fail("创建管理员失败：" + err.Error())
+		fail(c.T("setup.err_create_admin", "err", err))
 		return
 	}
 	d, err := a.createDomain(domain, u.ID, f["Sub"].(bool))
 	if err != nil {
-		fail("添加域名失败：" + err.Error())
+		fail(c.T("setup.err_add_domain", "err", err))
 		return
 	}
 	a.store.Set("hostname", hostname)
 	a.store.Set("public_ipv4", ip)
 	a.store.Set("setup_token", "")
 	a.startSession(w, r, u, "password")
-	a.setFlash(w, "ok", "初始化完成。下面是这个域名需要的 DNS 记录，按提示补齐后点「重新检测」。")
+	a.setFlash(w, "ok", c.T("setup.done"))
 	http.Redirect(w, r, fmt.Sprintf("/admin/domains/%d", d.ID), http.StatusSeeOther)
 }
 
@@ -551,32 +587,34 @@ func (a *App) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/setup", http.StatusSeeOther)
 		return
 	}
-	a.render(w, r, nil, "login", &pageData{Title: "登录", D: map[string]any{
+	c := a.guest(r)
+	a.render(w, r, c, "login", &pageData{Title: c.T("login.title"), D: map[string]any{
 		"Local": a.localLoginEnabled(), "OIDC": a.oidcConfigured(), "OIDCName": a.store.GetDefault("oidc_name", "SSO"),
 	}})
 }
 
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := a.clientIP(r)
+	c := a.guest(r)
 	fail := func(msg string) {
 		a.setFlash(w, "err", msg)
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 	}
 	if !a.localLoginEnabled() {
-		fail("已关闭密码登录，请使用 SSO")
+		fail(c.T("login.err_local_disabled"))
 		return
 	}
 	if banned, _ := a.guard.Banned(ip); banned {
-		fail("这个 IP 因多次失败或异常行为已被暂时封禁，请稍后再试")
+		fail(c.T("login.err_banned"))
 		return
 	}
 	u, _ := a.store.UserByLogin(strings.TrimSpace(r.FormValue("username")))
 	if u == nil || u.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(r.FormValue("password"))) != nil {
 		if a.guard.Offense(ip, "auth") {
-			fail("登录失败次数过多，这个 IP 已被暂时封禁")
+			fail(c.T("login.err_now_banned"))
 			return
 		}
-		fail("用户名或密码不对")
+		fail(c.T("login.err_wrong"))
 		return
 	}
 	a.startSession(w, r, u, "password")

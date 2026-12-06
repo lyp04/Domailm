@@ -11,6 +11,26 @@ mail clients and has a web UI for reading, writing and administration. All state
 one data directory: a SQLite database plus message files, which can optionally be kept in
 S3-compatible object storage.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en-inbox-dark.webp">
+    <img src="docs/screenshots/en-inbox-light.webp" alt="Domailm web mail: the inbox">
+  </picture>
+</p>
+
+<details>
+<summary>More screenshots</summary>
+<br>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en-message-dark.webp">
+    <img src="docs/screenshots/en-message-light.webp" alt="Domailm web mail: reading a message with an attachment">
+  </picture>
+</p>
+</details>
+
+<sub>Screenshots show sample data. The web UI follows the light or dark system theme and works on phones; it is available in English and Simplified Chinese.</sub>
+
 - [Features](#features)
 - [Quick start](#quick-start)
 - [Running in production](#running-in-production)
@@ -56,6 +76,9 @@ S3-compatible object storage.
   sign-on (Keycloak, Authentik, Casdoor…).
 - **DNS wizard** that lists every record the domain needs and checks which are in place.
 - **Auto-replies** per domain, subdomain or address, with loop protection.
+- **Web UI in English and Simplified Chinese.** Each user picks a language in Settings;
+  until then, and on the sign-in page, the browser's language is used. Languages are
+  plain message files in `locales/`, so adding one needs no code changes.
 
 Not included (by design, for now): POP3, JMAP, Sieve filters, CalDAV/CardDAV, multiple
 servers sharing one data directory.

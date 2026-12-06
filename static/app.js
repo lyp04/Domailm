@@ -24,7 +24,7 @@
         if (btn.dataset.copied) return;
         var old = btn.innerHTML;
         btn.dataset.copied = '1';
-        btn.textContent = '已复制';
+        btn.textContent = document.documentElement.dataset.i18nCopied || 'Copied';
         setTimeout(function () { btn.innerHTML = old; delete btn.dataset.copied; }, 1500);
       });
       return;

@@ -1,8 +1,8 @@
 {{define "content"}}
 <header class="page-head">
   <div class="titles">
-    <h1>自动回复</h1>
-    <p class="sub">给某个域名、子域或单个地址设置自动回复。回复用对方来信的收件地址发出；同一发件人在间隔时间内只回复一次；群发邮件、邮件列表、系统通知和被判为垃圾的邮件不会回复。</p>
+    <h1>{{t "nav.autoreply"}}</h1>
+    <p class="sub">{{t "autoreply.intro"}}</p>
   </div>
 </header>
 
@@ -12,22 +12,22 @@
   <details class="item">
     <summary>
       <span class="main">
-        <b><span class="addr">{{.Pattern}}</span>{{if .Enabled}}<span class="pill ok dot">启用</span>{{else}}<span class="pill dot">已停用</span>{{end}}</b>
-        <small>{{if .Subject}}{{.Subject}}{{else}}自动回复: 原主题{{end}} · 每 {{.IntervalHours}} 小时最多回复同一人一次</small>
+        <b><span class="addr">{{.Pattern}}</span>{{if .Enabled}}<span class="pill ok dot">{{t "common.enabled"}}</span>{{else}}<span class="pill dot">{{t "autoreply.disabled"}}</span>{{end}}</b>
+        <small>{{if .Subject}}{{.Subject}}{{else}}{{t "autoreply.default_subject"}}{{end}} · {{t "autoreply.interval_summary" "n" .IntervalHours}}</small>
       </span>
       <i class="ico i-chevron-right"></i>
     </summary>
     <form method="post" action="/admin/autoreply" class="form">
       <input type="hidden" name="id" value="{{.ID}}">
       <div class="fields">
-        <label>域名或地址<input name="pattern" value="{{.Pattern}}" required spellcheck="false"></label>
-        <label>同一发件人的回复间隔（小时）<input name="interval_hours" type="number" min="1" value="{{.IntervalHours}}"></label>
+        <label>{{t "autoreply.pattern"}}<input name="pattern" value="{{.Pattern}}" required spellcheck="false"></label>
+        <label>{{t "autoreply.interval"}}<input name="interval_hours" type="number" min="1" value="{{.IntervalHours}}"></label>
       </div>
-      <label>主题<input name="subject" value="{{.Subject}}" placeholder="留空则用「自动回复: 原主题」"></label>
-      <label>回复内容<textarea name="body" rows="5" required>{{.Body}}</textarea></label>
-      <label class="check"><input type="checkbox" name="enabled" value="1" {{if .Enabled}}checked{{end}}><span>启用</span></label>
-      <div class="form-actions"><button class="btn primary">保存</button>
-        <button class="btn danger" formaction="/admin/autoreply/{{.ID}}/delete" data-confirm="删除 {{.Pattern}} 的自动回复？"><i class="ico i-trash"></i>删除</button></div>
+      <label>{{t "compose.subject"}}<input name="subject" value="{{.Subject}}" placeholder="{{t "autoreply.subject_ph"}}"></label>
+      <label>{{t "autoreply.body"}}<textarea name="body" rows="5" required>{{.Body}}</textarea></label>
+      <label class="check"><input type="checkbox" name="enabled" value="1" {{if .Enabled}}checked{{end}}><span>{{t "common.enabled"}}</span></label>
+      <div class="form-actions"><button class="btn primary">{{t "common.save"}}</button>
+        <button class="btn danger" formaction="/admin/autoreply/{{.ID}}/delete" data-confirm="{{t "autoreply.delete_confirm" "pattern" .Pattern}}"><i class="ico i-trash"></i>{{t "common.delete"}}</button></div>
     </form>
   </details>
   {{end}}
@@ -35,16 +35,16 @@
 {{end}}
 
 <section class="card">
-  <div class="card-head"><div><h2>添加自动回复</h2></div></div>
+  <div class="card-head"><div><h2>{{t "autoreply.add"}}</h2></div></div>
   <form method="post" action="/admin/autoreply" class="form">
     <div class="fields">
-      <label>域名或地址<input name="pattern" required placeholder="@example.com 或 support@example.com" spellcheck="false"></label>
-      <label>同一发件人的回复间隔（小时）<input name="interval_hours" type="number" min="1" value="24"></label>
+      <label>{{t "autoreply.pattern"}}<input name="pattern" required placeholder="{{t "autoreply.pattern_ph"}}" spellcheck="false"></label>
+      <label>{{t "autoreply.interval"}}<input name="interval_hours" type="number" min="1" value="24"></label>
     </div>
-    <label>主题<input name="subject" placeholder="留空则用「自动回复: 原主题」"></label>
-    <label>回复内容<textarea name="body" rows="5" required placeholder="你好，邮件已收到，我会尽快回复。"></textarea></label>
-    <label class="check"><input type="checkbox" name="enabled" value="1" checked><span>启用</span></label>
-    <div class="form-actions"><button class="btn primary"><i class="ico i-plus"></i>添加</button></div>
+    <label>{{t "compose.subject"}}<input name="subject" placeholder="{{t "autoreply.subject_ph"}}"></label>
+    <label>{{t "autoreply.body"}}<textarea name="body" rows="5" required placeholder="{{t "autoreply.body_ph"}}"></textarea></label>
+    <label class="check"><input type="checkbox" name="enabled" value="1" checked><span>{{t "common.enabled"}}</span></label>
+    <div class="form-actions"><button class="btn primary"><i class="ico i-plus"></i>{{t "common.add"}}</button></div>
   </form>
 </section>
 {{end}}

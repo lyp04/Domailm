@@ -1,35 +1,35 @@
 {{define "content"}}
 <header class="page-head">
   <div class="titles">
-    <h1>收信规则</h1>
-    <p class="sub">默认情况下，域名下所有地址的来信都进入域名所有者的收件箱。在这里把某个邮箱或子域交给别人；最具体的规则优先（单个地址 &gt; 子域 &gt; 上级域）。被分配的人也可以用这些地址发信。</p>
+    <h1>{{t "nav.routes"}}</h1>
+    <p class="sub">{{t "routes.intro"}}</p>
   </div>
 </header>
 
 <section class="card flush">
   <div class="table-wrap">
   <table class="table">
-    <thead><tr><th>地址或子域</th><th>交给</th><th>所有者留副本</th><th class="end"><span class="sr-only">操作</span></th></tr></thead>
+    <thead><tr><th>{{t "routes.pattern"}}</th><th>{{t "routes.user"}}</th><th>{{t "routes.owner_copy"}}</th><th class="end"><span class="sr-only">{{t "common.actions"}}</span></th></tr></thead>
     <tbody>
     {{range .D.Routes}}
-    <tr><td><span class="addr">{{.Pattern}}</span></td><td><strong>{{.Username}}</strong></td><td>{{if .KeepOwnerCopy}}<span class="pill ok">留副本</span>{{else}}<span class="muted">—</span>{{end}}</td>
-      <td class="end"><form method="post" action="/admin/routes/{{.ID}}/delete" data-confirm="删除规则 {{.Pattern}}？之后这些地址的新邮件回到域名所有者。"><button class="btn sm danger">删除</button></form></td></tr>
-    {{else}}<tr><td colspan="4" class="empty-row">还没有规则，所有邮件都进入域名所有者的收件箱。</td></tr>{{end}}
+    <tr><td><span class="addr">{{.Pattern}}</span></td><td><strong>{{.Username}}</strong></td><td>{{if .KeepOwnerCopy}}<span class="pill ok">{{t "routes.copy_kept"}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td class="end"><form method="post" action="/admin/routes/{{.ID}}/delete" data-confirm="{{t "routes.delete_confirm" "pattern" .Pattern}}"><button class="btn sm danger">{{t "common.delete"}}</button></form></td></tr>
+    {{else}}<tr><td colspan="4" class="empty-row">{{t "routes.none"}}</td></tr>{{end}}
     </tbody>
   </table>
   </div>
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>添加规则</h2></div></div>
+  <div class="card-head"><div><h2>{{t "routes.add"}}</h2></div></div>
   <form method="post" action="/admin/routes" class="form">
     <div class="fields">
-      <label>地址或子域<input name="pattern" required placeholder="alice@example.com 或 @team.example.com" spellcheck="false">
-        <span class="help"><code>alice@example.com</code> 只匹配这一个地址；<code>@team.example.com</code> 匹配该子域（及其下级子域）的全部地址。</span></label>
-      <label>交给<select name="user_id">{{range .D.Users}}<option value="{{.ID}}">{{.Username}}</option>{{end}}</select></label>
+      <label>{{t "routes.pattern"}}<input name="pattern" required placeholder="{{t "routes.pattern_ph"}}" spellcheck="false">
+        <span class="help">{{t "routes.pattern_help_html"}}</span></label>
+      <label>{{t "routes.user"}}<select name="user_id">{{range .D.Users}}<option value="{{.ID}}">{{.Username}}</option>{{end}}</select></label>
     </div>
-    <label class="check"><input type="checkbox" name="keep_owner_copy" value="1"><span>同时给域名所有者留一份副本</span></label>
-    <div class="form-actions"><button class="btn primary"><i class="ico i-plus"></i>添加规则</button></div>
+    <label class="check"><input type="checkbox" name="keep_owner_copy" value="1"><span>{{t "routes.keep_copy"}}</span></label>
+    <div class="form-actions"><button class="btn primary"><i class="ico i-plus"></i>{{t "routes.add"}}</button></div>
   </form>
 </section>
 {{end}}

@@ -262,14 +262,24 @@ type SenderCheck struct {
 	Expected []*AddressSender
 }
 
+// ExpectedDomains lists the domains of the expected senders.
+func (c SenderCheck) ExpectedDomains() []string {
+	out := make([]string, len(c.Expected))
+	for i, s := range c.Expected {
+		out[i] = s.Domain
+	}
+	return out
+}
+
+// Label is the message ID of the status's short label.
 func (c SenderCheck) Label() string {
 	switch c.Status {
 	case "new":
-		return "非预期发件方"
+		return "check.new"
 	case "leak":
-		return "泄露地址来信"
+		return "check.leak"
 	case "unverified":
-		return "未通过发件验证"
+		return "check.unverified"
 	}
 	return ""
 }
@@ -344,7 +354,7 @@ func (a *App) handleAddresses(w http.ResponseWriter, r *http.Request, c *reqCtx)
 			leaks++
 		}
 	}
-	a.render(w, r, c, "addresses", &pageData{Title: "我的地址", Nav: "addresses", D: map[string]any{
+	a.render(w, r, c, "addresses", &pageData{Title: c.T("nav.addresses"), Nav: "addresses", D: map[string]any{
 		"List": list, "Total": len(all), "Alerts": alertCount(all), "Leaks": leaks, "Q": r.FormValue("q"), "Only": only == "alert",
 	}})
 }
@@ -378,8 +388,8 @@ func (a *App) handleAddressSender(w http.ResponseWriter, r *http.Request, c *req
 		http.Error(w, "bad state", http.StatusBadRequest)
 		return
 	}
-	msg := map[int]string{senderNew: "已恢复为待确认", senderExpected: "已记为预期发件方", senderLeak: "已标记为泄露"}[state]
-	a.result(w, r, "/addresses/view?addr="+urlQueryEscape(addr), a.store.SetSenderState(c.User.ID, addr, r.FormValue("domain"), state), msg)
+	msg := c.T(map[int]string{senderNew: "address.marked_new", senderExpected: "address.marked_expected", senderLeak: "address.marked_leak"}[state])
+	a.result(w, r, c, "/addresses/view?addr="+urlQueryEscape(addr), a.store.SetSenderState(c.User.ID, addr, r.FormValue("domain"), state), msg)
 }
 
 func (a *App) handleAddressOpen(w http.ResponseWriter, r *http.Request, c *reqCtx) {
@@ -390,9 +400,9 @@ func (a *App) handleAddressOpen(w http.ResponseWriter, r *http.Request, c *reqCt
 		return
 	}
 	open := r.FormValue("open") == "1"
-	msg := "已恢复检查这个地址的发件方"
+	msg := c.T("address.checking_again")
 	if open {
-		msg = "已设为公开地址，不再检查发件方"
+		msg = c.T("address.made_open")
 	}
-	a.result(w, r, "/addresses/view?addr="+urlQueryEscape(addr), a.store.SetAddressOpen(c.User.ID, info.Address, open), msg)
+	a.result(w, r, c, "/addresses/view?addr="+urlQueryEscape(addr), a.store.SetAddressOpen(c.User.ID, info.Address, open), msg)
 }

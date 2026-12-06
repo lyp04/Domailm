@@ -51,12 +51,16 @@ migrates automatically and keeps a backup (see *Upgrading* in the README).
 
 ### Web UI
 - Redesigned interface with dark mode and a mobile layout; mail list previews; search.
+- The interface is available in English and Simplified Chinese. Each user chooses a
+  language under *Settings*; until then, and on the sign-in and setup pages (which have
+  their own language switch), the browser's language is used, falling back to English.
+  The per-user setting is schema v5.
 
 ### Documentation
 - English README with a Chinese translation, configuration reference, backup, upgrade,
   rollback and migration guides; SECURITY.md; CONTRIBUTING.md; CI.
 
-Schema: v1 → v4.
+Schema: v1 → v5.
 
 ## 0.1.0
 
