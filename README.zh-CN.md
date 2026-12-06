@@ -377,3 +377,7 @@ go test -race ./...
 ## 许可证
 
 Domailm 以 [MIT 许可证](LICENSE) 发布。`internal/imapserver` 中引入的 IMAP 服务端代码保留其来自 go-imap 的 MIT 许可证。
+
+---
+
+<sub>本项目的代码和文档由 AI 辅助编写。</sub>

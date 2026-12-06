@@ -509,3 +509,7 @@ public issues.
 
 Domailm is released under the [MIT License](LICENSE). The vendored IMAP server in
 `internal/imapserver` keeps its own MIT licence from go-imap.
+
+---
+
+<sub>The code and documentation of this project were written with the help of AI.</sub>
