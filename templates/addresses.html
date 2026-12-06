@@ -1,27 +1,27 @@
 {{define "content"}}
 <header class="page-head">
   <div class="titles">
-    <h1>我的地址</h1>
-    <p class="sub">收到过外部来信的每个地址，以及谁在往它写信。地址第一次收到信的发件方记为「预期发件方」；之后别的发件方写到这个地址，说明它可能被泄露或转给了第三方。</p>
+    <h1>{{t "nav.addresses"}}</h1>
+    <p class="sub">{{t "addresses.intro"}}</p>
   </div>
 </header>
 
 <div class="stats">
-  <div class="stat"><b>{{.D.Total}}</b><span>个地址在用</span></div>
-  <div class="stat{{if .D.Alerts}} bad{{end}}"><b>{{.D.Alerts}}</b><span>个有非预期发件方，待确认</span></div>
-  <div class="stat"><b>{{.D.Leaks}}</b><span>个已确认泄露</span></div>
+  <div class="stat"><b>{{num .D.Total}}</b><span>{{t "addresses.stat_total" "n" .D.Total}}</span></div>
+  <div class="stat{{if .D.Alerts}} bad{{end}}"><b>{{num .D.Alerts}}</b><span>{{t "addresses.stat_alerts" "n" .D.Alerts}}</span></div>
+  <div class="stat"><b>{{num .D.Leaks}}</b><span>{{t "addresses.stat_leaks" "n" .D.Leaks}}</span></div>
 </div>
 
 <div class="toolbar">
-  <nav class="seg" aria-label="筛选">
-    <a class="{{if not .D.Only}}on{{end}}" href="/addresses{{if .D.Q}}?q={{.D.Q}}{{end}}">全部</a>
-    <a class="{{if .D.Only}}on{{end}}" href="/addresses?show=alert{{if .D.Q}}&q={{.D.Q}}{{end}}">只看有问题的</a>
+  <nav class="seg" aria-label="{{t "addresses.filter"}}">
+    <a class="{{if not .D.Only}}on{{end}}" href="/addresses{{if .D.Q}}?q={{.D.Q}}{{end}}">{{t "addresses.all"}}</a>
+    <a class="{{if .D.Only}}on{{end}}" href="/addresses?show=alert{{if .D.Q}}&q={{.D.Q}}{{end}}">{{t "addresses.only_alerts"}}</a>
   </nav>
   <span class="spacer"></span>
   <form method="get" action="/addresses" class="search" role="search">
     {{if .D.Only}}<input type="hidden" name="show" value="alert">{{end}}
     <i class="ico i-search"></i>
-    <input type="search" name="q" value="{{.D.Q}}" placeholder="筛选地址或发件方" aria-label="筛选地址或发件方">
+    <input type="search" name="q" value="{{.D.Q}}" placeholder="{{t "addresses.search"}}" aria-label="{{t "addresses.search"}}">
   </form>
 </div>
 
@@ -29,14 +29,14 @@
 <section class="card flush alist">
   {{range .D.List}}
   <a class="arow {{.Status}}" href="/addresses/view?addr={{.Address}}">
-    <span class="status-dot" title="{{if eq .Status "ok"}}正常{{else if eq .Status "open"}}公开地址{{else if eq .Status "alert"}}待确认{{else}}已确认泄露{{end}}"><i class="ico i-{{if eq .Status "ok"}}check{{else if eq .Status "open"}}globe{{else}}alert{{end}}"></i></span>
+    <span class="status-dot" title="{{if eq .Status "ok"}}{{t "common.ok"}}{{else if eq .Status "open"}}{{t "addresses.public"}}{{else if eq .Status "alert"}}{{t "addresses.to_review"}}{{else}}{{t "addresses.leaked"}}{{end}}"><i class="ico i-{{if eq .Status "ok"}}check{{else if eq .Status "open"}}globe{{else}}alert{{end}}"></i></span>
     <span class="addr">{{.Address}}</span>
     <span class="from">
-      {{if .Unexpected}}<span class="why">非预期</span>{{range .Unexpected}}<span class="chip bad">{{.Domain}}</span>{{end}}
-      {{else if .Open}}<span class="sub">公开地址，不检查发件方</span>
-      {{else}}{{range .Expected}}<span class="chip">{{.Domain}}</span>{{end}}{{range .Leaks}}<span class="chip bad">泄露 · {{.Domain}}</span>{{end}}{{end}}
+      {{if .Unexpected}}<span class="why">{{t "addresses.unexpected"}}</span>{{range .Unexpected}}<span class="chip bad">{{.Domain}}</span>{{end}}
+      {{else if .Open}}<span class="sub">{{t "addresses.public_unchecked"}}</span>
+      {{else}}{{range .Expected}}<span class="chip">{{.Domain}}</span>{{end}}{{range .Leaks}}<span class="chip bad">{{t "addresses.leak_chip" "domain" .Domain}}</span>{{end}}{{end}}
     </span>
-    <span class="num">{{.Count}} 封</span>
+    <span class="num">{{t "common.messages" "n" (num .Count)}}</span>
     <span class="date">{{fmtTime .Last}}</span>
   </a>
   {{end}}
@@ -44,8 +44,8 @@
 {{else}}
 <div class="card empty">
   <span class="badge"><i class="ico i-at"></i></span>
-  <b>{{if or .D.Q .D.Only}}没有符合条件的地址{{else}}还没有地址收到过外部来信{{end}}</b>
-  <p>{{if or .D.Q .D.Only}}换个关键词，或者查看全部地址。{{else}}给每家公司一个专用地址（如 <code>shop@你的域名</code>），收到信后会出现在这里。{{end}}</p>
+  <b>{{if or .D.Q .D.Only}}{{t "addresses.none_match"}}{{else}}{{t "addresses.none"}}{{end}}</b>
+  <p>{{if or .D.Q .D.Only}}{{t "addresses.none_match_help"}}{{else}}{{t "addresses.none_help_html"}}{{end}}</p>
 </div>
 {{end}}
 {{end}}

@@ -65,8 +65,8 @@ func dkimP(txt string) string {
 }
 
 // CheckDNS looks up every record the domain needs and reports which are ready and
-// which still have to be added or changed.
-func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
+// which still have to be added or changed, described in language l.
+func (a *App) CheckDNS(ctx context.Context, d *Domain, l *Locale) []DNSRecord {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	res := a.resolver()
@@ -81,7 +81,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 		if notFound(err) {
 			r.Status = "missing"
 		} else {
-			r.Status, r.Note = "error", "查询失败："+err.Error()
+			r.Status, r.Note = "error", l.T("dns.note.lookup_failed", "err", err)
 		}
 		return r
 	}
@@ -91,7 +91,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 		add(func() DNSRecord {
 			r := DNSRecord{Purpose: purpose, Type: typ, Host: relHost(host, d.Name), FQDN: host, Value: want}
 			if want == "" {
-				r.Status, r.Note = "error", "还没有填写服务器公网 IP，请到「系统设置」里填写"
+				r.Status, r.Note = "error", l.T("dns.note.no_ip")
 				return r
 			}
 			ips, err := res.LookupIPAddr(ctx, host)
@@ -117,9 +117,9 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 			return r
 		})
 	}
-	addrCheck("A", ip4, "邮件服务器主机名指向本机")
+	addrCheck("A", ip4, l.T("dns.purpose.a"))
 	if ip6 != "" {
-		addrCheck("AAAA", ip6, "邮件服务器主机名指向本机 (IPv6)")
+		addrCheck("AAAA", ip6, l.T("dns.purpose.aaaa"))
 	}
 
 	// MX
@@ -137,7 +137,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 				}
 			}
 			if r.Status == "" {
-				r.Status, r.Note = "wrong", "MX 指向了别的服务器，来信不会到这里"
+				r.Status, r.Note = "wrong", l.T("dns.note.mx_elsewhere")
 				if len(mxs) == 0 {
 					r.Status, r.Note = "missing", ""
 				}
@@ -145,7 +145,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 			return r
 		})
 	}
-	mxCheck(d.Name, "@", "收信：让别人知道把信投到哪")
+	mxCheck(d.Name, "@", l.T("dns.purpose.mx"))
 
 	// SPF: ready when the published policy actually authorises this server.
 	spfCheck := func(name, hostLabel, purpose string) {
@@ -160,30 +160,30 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 			case len(r.Found) == 0:
 				r.Status = "missing"
 			case len(r.Found) > 1:
-				r.Status, r.Note = "wrong", "存在多条 SPF 记录，只能保留一条"
+				r.Status, r.Note = "wrong", l.T("dns.note.spf_multiple")
 			case ip4 == "":
-				r.Status, r.Note = "error", "填写服务器公网 IP 后才能验证 SPF 是否放行本机"
+				r.Status, r.Note = "error", l.T("dns.note.spf_no_ip")
 			default:
 				result, _ := spf.CheckHostWithSender(net.ParseIP(ip4), host, "postmaster@"+name, spf.WithResolver(res), spf.WithContext(ctx))
 				if result == spf.Pass {
 					r.Status = "ok"
 				} else {
 					r.Status = "wrong"
-					r.Note = fmt.Sprintf("现有 SPF 没有放行本机（结果 %s）。在现有记录里加入 mx 或 ip4:%s 即可，不必整条替换", result, ip4)
+					r.Note = l.T("dns.note.spf_not_allowed", "result", fmt.Sprint(result), "ip", ip4)
 				}
 			}
 			return r
 		})
 	}
-	spfCheck(d.Name, "@", "发信：声明哪些服务器可以用这个域名发信 (SPF)")
+	spfCheck(d.Name, "@", l.T("dns.purpose.spf"))
 
 	// DKIM
 	add(func() DNSRecord {
 		name := d.DKIMSelector + "._domainkey." + d.Name
 		pub := d.dkimPublicValue()
-		r := DNSRecord{Purpose: "发信：邮件签名公钥 (DKIM)", Type: "TXT", Host: relHost(name, d.Name), FQDN: name,
+		r := DNSRecord{Purpose: l.T("dns.purpose.dkim"), Type: "TXT", Host: relHost(name, d.Name), FQDN: name,
 			Value: "v=DKIM1; k=rsa; p=" + pub,
-			Note:  "值超过 255 个字符，多数 DNS 面板会自动拆分；若报错请手动拆成两段带引号的字符串"}
+			Note:  l.T("dns.note.dkim_long")}
 		txts, err := res.LookupTXT(ctx, name)
 		if err != nil {
 			return fail(r, err)
@@ -201,7 +201,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 			if len(r.Found) == 0 {
 				r.Status = "missing"
 			} else {
-				r.Note = "已有记录的公钥与本机不一致，请替换"
+				r.Note = l.T("dns.note.dkim_mismatch")
 			}
 		}
 		return r
@@ -210,7 +210,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 	// DMARC: any valid policy counts as ready.
 	add(func() DNSRecord {
 		name := "_dmarc." + d.Name
-		r := DNSRecord{Purpose: "发信：告诉收件方验证失败时怎么处理 (DMARC)", Type: "TXT", Host: "_dmarc", FQDN: name,
+		r := DNSRecord{Purpose: l.T("dns.purpose.dmarc"), Type: "TXT", Host: "_dmarc", FQDN: name,
 			Value: "v=DMARC1; p=quarantine; rua=mailto:postmaster@" + d.Name}
 		txts, err := res.LookupTXT(ctx, name)
 		if err != nil {
@@ -221,7 +221,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 				r.Found = append(r.Found, t)
 				r.Status = "ok"
 				if strings.Contains(strings.ToLower(strings.ReplaceAll(t, " ", "")), "p=none") {
-					r.Note = "当前策略是 p=none（只观察不拦截），确认发信正常后建议改为 quarantine"
+					r.Note = l.T("dns.note.dmarc_none")
 				}
 			}
 		}
@@ -234,8 +234,8 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 	// PTR
 	if ip4 != "" {
 		add(func() DNSRecord {
-			r := DNSRecord{Purpose: "发信：IP 反向解析，缺失时容易被大邮箱拒收", Type: "PTR", Host: ip4, FQDN: ip4, Value: host + ".",
-				Note: "反向解析不在域名 DNS 里设置，要到 VPS 服务商的控制台（或发工单）设置"}
+			r := DNSRecord{Purpose: l.T("dns.purpose.ptr"), Type: "PTR", Host: ip4, FQDN: ip4, Value: host + ".",
+				Note: l.T("dns.note.ptr")}
 			names, err := res.LookupAddr(ctx, ip4)
 			if err != nil {
 				return fail(r, err)
@@ -260,7 +260,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 	if id := a.ownSTSID(); id != "" {
 		add(func() DNSRecord {
 			name := "mta-sts." + d.Name
-			r := DNSRecord{Purpose: "MTA-STS：发布强制 TLS 策略的网址（需要 HTTPS 证书，-autocert 会自动申请）", Type: "CNAME",
+			r := DNSRecord{Purpose: l.T("dns.purpose.mta_sts_host"), Type: "CNAME",
 				Host: "mta-sts", FQDN: name, Value: host + "."}
 			addrs, err := res.LookupHost(ctx, name)
 			if err != nil {
@@ -276,13 +276,13 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 				}
 			}
 			if r.Status == "" {
-				r.Status, r.Note = "wrong", "mta-sts 子域没有指向本机"
+				r.Status, r.Note = "wrong", l.T("dns.note.mta_sts_host")
 			}
 			return r
 		})
 		add(func() DNSRecord {
 			name := "_mta-sts." + d.Name
-			r := DNSRecord{Purpose: "MTA-STS：策略版本号，策略变化时要同步更新", Type: "TXT", Host: "_mta-sts", FQDN: name,
+			r := DNSRecord{Purpose: l.T("dns.purpose.mta_sts_id"), Type: "TXT", Host: "_mta-sts", FQDN: name,
 				Value: "v=STSv1; id=" + id}
 			txts, err := res.LookupTXT(ctx, name)
 			if err != nil {
@@ -299,7 +299,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 			if r.Status == "" {
 				r.Status = "missing"
 				if len(r.Found) > 0 {
-					r.Status, r.Note = "wrong", "id 与当前策略不一致，发信方会继续使用旧策略"
+					r.Status, r.Note = "wrong", l.T("dns.note.mta_sts_id")
 				}
 			}
 			return r
@@ -307,7 +307,7 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 	}
 	add(func() DNSRecord {
 		name := "_smtp._tls." + d.Name
-		r := DNSRecord{Purpose: "可选：接收其他服务器发来的 TLS 投递报告 (TLS-RPT)", Type: "TXT", Host: "_smtp._tls", FQDN: name,
+		r := DNSRecord{Purpose: l.T("dns.purpose.tls_rpt"), Type: "TXT", Host: "_smtp._tls", FQDN: name,
 			Value: "v=TLSRPTv1; rua=mailto:postmaster@" + d.Name, Optional: true}
 		txts, err := res.LookupTXT(ctx, name)
 		if err != nil {
@@ -326,8 +326,8 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 	})
 
 	if d.IncludeSubdomains {
-		mxCheck(wild, "*", "子域收信：任意子域的来信都投到本机")
-		spfCheck(wild, "*", "子域发信：任意子域的 SPF")
+		mxCheck(wild, "*", l.T("dns.purpose.mx_sub"))
+		spfCheck(wild, "*", l.T("dns.purpose.spf_sub"))
 	}
 
 	// Optional SRV records for mail-client autodiscovery.
@@ -355,8 +355,8 @@ func (a *App) CheckDNS(ctx context.Context, d *Domain) []DNSRecord {
 			return r
 		})
 	}
-	srvCheck("imaps", 993, "可选：邮件客户端自动发现 IMAP 服务器")
-	srvCheck("submissions", 465, "可选：邮件客户端自动发现发信服务器")
+	srvCheck("imaps", 993, l.T("dns.purpose.srv_imaps"))
+	srvCheck("submissions", 465, l.T("dns.purpose.srv_submissions"))
 
 	out := make([]DNSRecord, len(checks))
 	var wg sync.WaitGroup
@@ -384,24 +384,24 @@ type Probe struct {
 
 // CheckConnectivity verifies the things DNS cannot show: that outbound port 25 is
 // open and that the server holds a certificate for its hostname.
-func (a *App) CheckConnectivity(ctx context.Context) []Probe {
+func (a *App) CheckConnectivity(ctx context.Context, l *Locale) []Probe {
 	var out []Probe
 	target := a.cfg.Port25Probe
 	if target == "" {
 		target = "gmail-smtp-in.l.google.com:25"
 	}
-	p := Probe{Name: "出站 25 端口（直接投递需要）"}
+	p := Probe{Name: l.T("dns.probe.port25")}
 	conn, err := (&net.Dialer{Timeout: 6 * time.Second}).DialContext(ctx, "tcp", target)
 	if err != nil {
-		p.Detail = "连不上 " + target + "：" + err.Error() + "。多数云厂商默认封 25 端口，需要申请解封"
+		p.Detail = l.T("dns.probe.port25_blocked", "target", target, "err", err)
 	} else {
 		conn.Close()
-		p.OK, p.Detail = true, "可以连到 "+target
+		p.OK, p.Detail = true, l.T("dns.probe.port25_ok", "target", target)
 	}
 	out = append(out, p)
 
-	c := Probe{Name: "TLS 证书"}
-	c.OK, c.Detail = a.tls.Status(a.Hostname())
+	c := Probe{Name: l.T("dns.probe.cert")}
+	c.OK, c.Detail = a.tls.Status(a.Hostname(), l)
 	out = append(out, c)
 	return out
 }

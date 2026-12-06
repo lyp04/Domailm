@@ -1,26 +1,26 @@
 {{define "content"}}
 <header class="page-head">
   <div class="titles">
-    <h1>发信队列</h1>
-    <p class="sub">最近 100 条外发记录。暂时失败的邮件会在两天多的时间里重试 9 次，仍然失败就给发件人退信。「加密」一栏显示最后一次连接用的 TLS 版本，以及对方证书是否通过验证（DANE / MTA-STS / 公共 CA）。</p>
+    <h1>{{t "nav.queue"}}</h1>
+    <p class="sub">{{t "queue.intro"}}</p>
   </div>
-  <div class="actions"><a class="btn" href="/admin/queue"><i class="ico i-refresh"></i>刷新</a></div>
+  <div class="actions"><a class="btn" href="/admin/queue"><i class="ico i-refresh"></i>{{t "common.refresh"}}</a></div>
 </header>
 
 <section class="card flush">
   <div class="table-wrap">
   <table class="table">
-    <thead><tr><th>时间</th><th>发件</th><th>收件</th><th>状态</th><th>加密</th><th>尝试</th><th>说明</th></tr></thead>
+    <thead><tr><th>{{t "queue.col.time"}}</th><th>{{t "queue.col.from"}}</th><th>{{t "queue.col.to"}}</th><th>{{t "queue.col.status"}}</th><th>{{t "queue.col.tls"}}</th><th>{{t "queue.col.attempts"}}</th><th>{{t "queue.col.details"}}</th></tr></thead>
     <tbody>
     {{range .D.List}}
     <tr><td class="num">{{fmtTime .Created}}</td>
-      <td class="wrap">{{if .MailFrom}}<span class="addr">{{.MailFrom}}</span>{{else}}<span class="muted">（自动回复）</span>{{end}}</td>
+      <td class="wrap">{{if .MailFrom}}<span class="addr">{{.MailFrom}}</span>{{else}}<span class="muted">{{t "queue.autoreply"}}</span>{{end}}</td>
       <td class="wrap"><span class="addr">{{.RcptTo}}</span></td>
-      <td>{{if eq .Status "sent"}}<span class="pill ok dot">已送达</span>{{else if eq .Status "failed"}}<span class="pill bad dot">失败</span>{{else}}<span class="pill warn dot">排队中</span>{{end}}</td>
-      <td>{{if .TLS}}{{if eq .TLS "no TLS"}}<span class="pill bad">未加密</span>{{else}}<span class="pill{{if contains .TLS "unverified"}} warn{{else}} ok{{end}}" title="{{.TLS}}">{{.TLS}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
+      <td>{{if eq .Status "sent"}}<span class="pill ok dot">{{t "queue.sent"}}</span>{{else if eq .Status "failed"}}<span class="pill bad dot">{{t "queue.failed"}}</span>{{else}}<span class="pill warn dot">{{t "queue.queued"}}</span>{{end}}</td>
+      <td>{{if .TLS}}{{if eq .TLS "no TLS"}}<span class="pill bad">{{t "queue.no_tls"}}</span>{{else}}<span class="pill{{if contains .TLS "unverified"}} warn{{else}} ok{{end}}" title="{{.TLS}}">{{.TLS}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
       <td class="num">{{.Attempts}}</td>
-      <td class="wrap">{{if .LastError}}<span class="sub">{{.LastError}}</span>{{end}}{{if eq .Status "queued"}}{{if .Attempts}} <span class="muted">下次重试 {{fmtTime .NextAttempt}}</span>{{end}}{{end}}</td></tr>
-    {{else}}<tr><td colspan="7" class="empty-row">还没有外发邮件。</td></tr>{{end}}
+      <td class="wrap">{{if .LastError}}<span class="sub">{{.LastError}}</span>{{end}}{{if eq .Status "queued"}}{{if .Attempts}} <span class="muted">{{t "queue.next_retry" "time" (fmtTime .NextAttempt)}}</span>{{end}}{{end}}</td></tr>
+    {{else}}<tr><td colspan="7" class="empty-row">{{t "queue.none"}}</td></tr>{{end}}
     </tbody>
   </table>
   </div>

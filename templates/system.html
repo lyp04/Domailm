@@ -1,66 +1,66 @@
 {{define "content"}}
 <header class="page-head">
   <div class="titles">
-    <h1>系统设置</h1>
-    <p class="sub">这台服务器的对外身份和发信方式。</p>
+    <h1>{{t "nav.system"}}</h1>
+    <p class="sub">{{t "system.intro"}}</p>
   </div>
 </header>
 <form method="post" action="/admin/system" class="form">
   <section class="card">
-    <div class="card-head"><div><h2>这台服务器</h2></div></div>
+    <div class="card-head"><div><h2>{{t "setup.server"}}</h2></div></div>
     <div class="fields">
-      <label>邮件服务器主机名<input name="hostname" value="{{.D.Hostname}}" required spellcheck="false">
-        <span class="help">MX 记录指向它，证书也签给它。修改后需要重新检查各域名的 DNS。</span></label>
-      <label>网页访问地址<input name="public_url" value="{{.D.PublicURL}}" placeholder="https://{{.D.Hostname}}" spellcheck="false">
-        <span class="help">可选。放在反向代理后面或用了非标准端口时填写，SSO 回调地址以此为准。</span></label>
-      <label>公网 IPv4<input name="ipv4" value="{{.D.IPv4}}" placeholder="203.0.113.10" inputmode="decimal"></label>
-      <label>公网 IPv6<input name="ipv6" value="{{.D.IPv6}}" placeholder="可选"></label>
+      <label>{{t "common.mail_hostname"}}<input name="hostname" value="{{.D.Hostname}}" required spellcheck="false">
+        <span class="help">{{t "system.hostname_help"}}</span></label>
+      <label>{{t "system.public_url"}}<input name="public_url" value="{{.D.PublicURL}}" placeholder="https://{{.D.Hostname}}" spellcheck="false">
+        <span class="help">{{t "system.public_url_help"}}</span></label>
+      <label>{{t "system.ipv4"}}<input name="ipv4" value="{{.D.IPv4}}" placeholder="203.0.113.10" inputmode="decimal"></label>
+      <label>{{t "system.ipv6"}}<input name="ipv6" value="{{.D.IPv6}}" placeholder="{{t "system.optional"}}"></label>
     </div>
-    <label>DNS 检测使用的解析服务器<input name="dns" value="{{.D.DNS}}" spellcheck="false">
-      <span class="help">逗号分隔的 <code>IP:端口</code>；填 <code>system</code> 使用系统解析器。</span></label>
+    <label>{{t "system.dns"}}<input name="dns" value="{{.D.DNS}}" spellcheck="false">
+      <span class="help">{{t "system.dns_help_html"}}</span></label>
   </section>
   <section class="card">
-    <div class="card-head"><div><h2>发信中继</h2><p>可选。留空表示直接投递到对方服务器（需要出站 25 端口）。如果 IP 信誉不佳或 25 端口被封，可以填一个 SMTP 中继，所有外发邮件都经它发出。</p></div></div>
+    <div class="card-head"><div><h2>{{t "system.relay"}}</h2><p>{{t "system.relay_help"}}</p></div></div>
     <div class="fields">
-      <label>中继地址<input name="relay_host" value="{{.D.RelayHost}}" placeholder="smtp.relay.example:587" spellcheck="false"></label>
-      <label>用户名<input name="relay_user" value="{{.D.RelayUser}}" autocomplete="off" spellcheck="false"></label>
-      <label>密码<input name="relay_pass" type="password" autocomplete="off" placeholder="{{if .D.HasRelayPass}}已保存，留空不改{{end}}"></label>
+      <label>{{t "system.relay_host"}}<input name="relay_host" value="{{.D.RelayHost}}" placeholder="smtp.relay.example:587" spellcheck="false"></label>
+      <label>{{t "common.username"}}<input name="relay_user" value="{{.D.RelayUser}}" autocomplete="off" spellcheck="false"></label>
+      <label>{{t "common.password"}}<input name="relay_pass" type="password" autocomplete="off" placeholder="{{if .D.HasRelayPass}}{{t "common.saved_keep"}}{{end}}"></label>
     </div>
   </section>
   <section class="card">
-    <div class="card-head"><div><h2>发信加密</h2><p>直接投递时，只要对方支持就用 TLS 1.2 以上加密，并且总是验证对方证书。对方域名发布了 MTA-STS（enforce）或 DNSSEC 签名的 DANE 记录时，证书不对就不发，防止被降级或冒充；其余情况由下面的策略决定。每封信用了什么加密，在「发信队列」里可以看到。</p></div></div>
+    <div class="card-head"><div><h2>{{t "system.tls"}}</h2><p>{{t "system.tls_help"}}</p></div></div>
     <div class="fields">
-      <label>没有 MTA-STS / DANE 的收件域名<select name="outbound_tls">
-          <option value="opportunistic"{{if eq .D.OutboundTLS "opportunistic"}} selected{{end}}>尽量加密（推荐）</option>
-          <option value="require"{{if eq .D.OutboundTLS "require"}} selected{{end}}>必须加密</option>
-          <option value="verify"{{if eq .D.OutboundTLS "verify"}} selected{{end}}>必须加密且证书有效</option>
+      <label>{{t "system.tls_policy"}}<select name="outbound_tls">
+          <option value="opportunistic"{{if eq .D.OutboundTLS "opportunistic"}} selected{{end}}>{{t "system.tls_opportunistic"}}</option>
+          <option value="require"{{if eq .D.OutboundTLS "require"}} selected{{end}}>{{t "system.tls_require"}}</option>
+          <option value="verify"{{if eq .D.OutboundTLS "verify"}} selected{{end}}>{{t "system.tls_verify"}}</option>
         </select>
-        <span class="help">尽量加密：证书验证不过或对方不支持 TLS 时仍然投递，兼容性最好。必须加密：对方不支持 TLS 就不投递。必须加密且证书有效：最安全，少数配置不规范的服务器会收不到。</span></label>
+        <span class="help">{{t "system.tls_policy_help"}}</span></label>
       <label>DANE<select name="outbound_dane">
-          <option value="auto"{{if eq .D.DANE "auto"}} selected{{end}}>自动（推荐）</option>
-          <option value="on"{{if eq .D.DANE "on"}} selected{{end}}>总是信任 DNS 解析器</option>
-          <option value="off"{{if eq .D.DANE "off"}} selected{{end}}>关闭</option>
+          <option value="auto"{{if eq .D.DANE "auto"}} selected{{end}}>{{t "system.dane_auto"}}</option>
+          <option value="on"{{if eq .D.DANE "on"}} selected{{end}}>{{t "system.dane_on"}}</option>
+          <option value="off"{{if eq .D.DANE "off"}} selected{{end}}>{{t "system.dane_off"}}</option>
         </select>
-        <span class="help">DANE 依赖 DNSSEC。自动：DNS 解析器在本机，或是 1.1.1.1 / 8.8.8.8 / 9.9.9.9（改用 DNS-over-TLS 查询）时启用；其他解析器的结果可能在传输中被篡改，默认不信任。</span></label>
+        <span class="help">{{t "system.dane_help"}}</span></label>
     </div>
-    <label class="check"><input type="checkbox" name="outbound_mta_sts" value="1"{{if .D.HonourSTS}} checked{{end}}><span>遵守收件域名的 MTA-STS 策略<span class="help">Gmail、Outlook、QQ 邮箱等都发布了 MTA-STS。关闭后这类域名只按上面的策略处理。</span></span></label>
+    <label class="check"><input type="checkbox" name="outbound_mta_sts" value="1"{{if .D.HonourSTS}} checked{{end}}><span>{{t "system.honour_sts"}}<span class="help">{{t "system.honour_sts_help"}}</span></span></label>
   </section>
   <section class="card">
-    <div class="card-head"><div><h2>本服务器的 MTA-STS 策略</h2><p>告诉其他邮件服务器：给你的域名发信时必须加密并验证本机证书。开启后到「域名与 DNS」按提示加两条记录；还需要 <code>mta-sts.你的域名</code> 的 HTTPS 证书（使用 <code>-autocert</code> 时会自动申请）。建议先用「测试」模式观察一段时间。</p></div></div>
+    <div class="card-head"><div><h2>{{t "system.own_sts"}}</h2><p>{{t "system.own_sts_help_html"}}</p></div></div>
     <div class="fields">
-      <label>模式<select name="mta_sts_mode">
-          <option value="off"{{if eq .D.STSMode "off"}} selected{{end}}>不发布</option>
-          <option value="testing"{{if eq .D.STSMode "testing"}} selected{{end}}>测试（对方只报告，不拦截）</option>
-          <option value="enforce"{{if eq .D.STSMode "enforce"}} selected{{end}}>强制</option>
+      <label>{{t "system.sts_mode"}}<select name="mta_sts_mode">
+          <option value="off"{{if eq .D.STSMode "off"}} selected{{end}}>{{t "system.sts_off"}}</option>
+          <option value="testing"{{if eq .D.STSMode "testing"}} selected{{end}}>{{t "system.sts_testing"}}</option>
+          <option value="enforce"{{if eq .D.STSMode "enforce"}} selected{{end}}>{{t "system.sts_enforce"}}</option>
         </select></label>
     </div>
   </section>
   <section class="card">
-    <div class="card-head"><div><h2>发信频率限制</h2><p>App 密码被盗后最常见的用途是狂发垃圾邮件，几小时就能让服务器 IP 进黑名单。每个用户每小时最多发给这么多个收件人，超出的会被暂时拒绝。</p></div></div>
+    <div class="card-head"><div><h2>{{t "system.rate"}}</h2><p>{{t "system.rate_help"}}</p></div></div>
     <div class="fields">
-      <label>每用户每小时收件人数<input name="send_limit" value="{{.D.SendLimit}}" inputmode="numeric"><span class="help">0 表示不限制。</span></label>
+      <label>{{t "system.rate_label"}}<input name="send_limit" value="{{.D.SendLimit}}" inputmode="numeric"><span class="help">{{t "system.rate_zero"}}</span></label>
     </div>
   </section>
-  <div class="form-actions"><button class="btn primary">保存</button></div>
+  <div class="form-actions"><button class="btn primary">{{t "common.save"}}</button></div>
 </form>
 {{end}}

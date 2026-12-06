@@ -219,6 +219,19 @@ func TestUpgradeFromFirstRelease(t *testing.T) {
 	if msgs[0].ToAddrs == "" || msgs[0].SentDate.IsZero() || s.Header(msgs[0].ID) == nil {
 		t.Errorf("indexer did not fill in metadata: %+v", msgs[0])
 	}
+	// v5: existing users follow their browser's language until they choose one.
+	if u, err := s.UserByID(1); err != nil || u.Lang != "" {
+		t.Errorf("user after upgrade: %+v, %v", u, err)
+	}
+	if err := s.SetUserLang(1, "zh-CN"); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.UserByID(1); u.Lang != "zh-CN" {
+		t.Errorf("language %q after choosing zh-CN", u.Lang)
+	}
+	if err := s.SetUserLang(1, "xx"); err == nil {
+		t.Error("unknown language accepted")
+	}
 	s.Close()
 
 	// Opening again neither migrates nor backs up again.

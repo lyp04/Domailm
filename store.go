@@ -191,15 +191,16 @@ type User struct {
 	OIDCSub          string
 	OIDCMatch        string
 	RewriteReplyFrom bool
+	Lang             string // preferred UI language; empty follows the browser
 }
 
-const userCols = `id, username, display_name, default_address, password_hash, is_admin, oidc_sub, oidc_match, rewrite_reply_from`
+const userCols = `id, username, display_name, default_address, password_hash, is_admin, oidc_sub, oidc_match, rewrite_reply_from, lang`
 
 type scanner interface{ Scan(...any) error }
 
 func scanUser(r scanner) (*User, error) {
 	u := &User{}
-	err := r.Scan(&u.ID, &u.Username, &u.DisplayName, &u.DefaultAddress, &u.PasswordHash, &u.IsAdmin, &u.OIDCSub, &u.OIDCMatch, &u.RewriteReplyFrom)
+	err := r.Scan(&u.ID, &u.Username, &u.DisplayName, &u.DefaultAddress, &u.PasswordHash, &u.IsAdmin, &u.OIDCSub, &u.OIDCMatch, &u.RewriteReplyFrom, &u.Lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -279,11 +280,20 @@ func (s *Store) UpdateUser(u *User) error {
 	return err
 }
 
+// SetUserLang saves a user's UI language: a catalog's tag, or "" to follow the browser.
+func (s *Store) SetUserLang(id int64, lang string) error {
+	if lang != "" && locales[lang] == nil {
+		return fmt.Errorf("unknown language %q", lang)
+	}
+	_, err := s.db.Exec(`UPDATE users SET lang=? WHERE id=?`, lang, id)
+	return err
+}
+
 func (s *Store) DeleteUser(id int64) error {
 	var n int
 	s.db.QueryRow(`SELECT COUNT(*) FROM domains WHERE owner_id=?`, id).Scan(&n)
 	if n > 0 {
-		return errors.New("该用户是某个域名的所有者，不能删除")
+		return errMsg("err.user_owns_domain")
 	}
 	blobs, err := s.blobsOf(`SELECT DISTINCT m.blob_id FROM messages m JOIN mailboxes b ON b.id=m.mailbox_id WHERE b.user_id=?`, id)
 	if err != nil {

@@ -4,53 +4,55 @@
   <div class="auth-brand">
     {{template "logo"}}
     <div>
-      <h1>需要设置令牌</h1>
-      <p>为防止别人抢先初始化，设置向导必须带上启动时打印的令牌。</p>
+      <h1>{{t "setup.token.heading"}}</h1>
+      <p>{{t "setup.token.intro"}}</p>
     </div>
   </div>
   <div class="card auth-card">
-    <div class="notice info"><i class="ico i-info"></i><span>在服务器的启动日志里找到形如 <code>/setup?token=…</code> 的链接，用浏览器打开它。</span></div>
-    <p class="hint">用 systemd 运行时可以执行 <code>journalctl -u domailm | grep setup</code> 查找。</p>
+    <div class="notice info"><i class="ico i-info"></i><span>{{t "setup.token.find_html"}}</span></div>
+    <p class="hint">{{t "setup.token.systemd_html"}}</p>
   </div>
+  {{template "langswitch" "/setup"}}
 </div>
 {{else}}
 <div class="auth-col wide">
   <div class="auth-brand">
     {{template "logo"}}
     <div>
-      <h1>欢迎使用 Domailm</h1>
-      <p>创建管理员并添加第一个域名，下一步检查 DNS。</p>
+      <h1>{{t "setup.heading"}}</h1>
+      <p>{{t "setup.intro"}}</p>
     </div>
-    <div class="steps" aria-label="第 1 步，共 2 步"><i class="on"></i><i></i><span>第 1 步 / 共 2 步</span></div>
+    <div class="steps" aria-label="{{t "setup.step"}}"><i class="on"></i><i></i><span>{{t "setup.step"}}</span></div>
   </div>
   <div class="card auth-card">
     <form method="post" action="/setup" class="form">
       <input type="hidden" name="token" value="{{.D.Token}}">
       <section class="form-section">
-        <h3>管理员账号</h3>
+        <h3>{{t "setup.admin"}}</h3>
         <div class="fields">
-          <label>用户名<input name="username" value="{{.D.Username}}" required autofocus placeholder="例如 me" autocomplete="username"></label>
-          <label>显示名称<input name="display_name" value="{{.D.DisplayName}}" placeholder="发信时显示给对方"></label>
+          <label>{{t "common.username"}}<input name="username" value="{{.D.Username}}" required autofocus placeholder="{{t "setup.username_ph"}}" autocomplete="username"></label>
+          <label>{{t "common.display_name"}}<input name="display_name" value="{{.D.DisplayName}}" placeholder="{{t "setup.display_name_ph"}}"></label>
         </div>
-        <label>登录密码<input name="password" type="password" minlength="10" required autocomplete="new-password" placeholder="至少 10 位"></label>
+        <label>{{t "setup.password"}}<input name="password" type="password" minlength="10" required autocomplete="new-password" placeholder="{{t "setup.password_ph"}}"></label>
       </section>
       <section class="form-section">
-        <h3>域名</h3>
-        <label>你的域名<input name="domain" value="{{.D.Domain}}" required placeholder="example.com">
-          <span class="help">没有单独设置规则的地址，邮件全部进入管理员的收件箱。</span></label>
+        <h3>{{t "setup.domain_section"}}</h3>
+        <label>{{t "setup.domain"}}<input name="domain" value="{{.D.Domain}}" required placeholder="example.com">
+          <span class="help">{{t "setup.domain_help"}}</span></label>
         <label class="check"><input type="checkbox" name="include_subdomains" value="1" {{if .D.Sub}}checked{{end}}>
-          <span>同时接收所有子域的邮件<span class="help">任意地址@任意子域，例如 <code>shop@news.example.com</code>。</span></span></label>
+          <span>{{t "setup.subdomains"}}<span class="help">{{t "setup.subdomains_help_html"}}</span></span></label>
       </section>
       <section class="form-section">
-        <h3>这台服务器</h3>
+        <h3>{{t "setup.server"}}</h3>
         <div class="fields">
-          <label>邮件服务器主机名<input name="hostname" value="{{.D.Hostname}}" placeholder="留空则用 mail.你的域名"></label>
-          <label>公网 IPv4 地址<input name="ipv4" value="{{.D.IP}}" placeholder="203.0.113.10" inputmode="decimal"></label>
+          <label>{{t "common.mail_hostname"}}<input name="hostname" value="{{.D.Hostname}}" placeholder="{{t "setup.hostname_ph"}}"></label>
+          <label>{{t "setup.ipv4"}}<input name="ipv4" value="{{.D.IP}}" placeholder="203.0.113.10" inputmode="decimal"></label>
         </div>
       </section>
-      <button class="btn primary block lg">创建并检查 DNS</button>
+      <button class="btn primary block lg">{{t "setup.submit"}}</button>
     </form>
   </div>
+  {{template "langswitch" (printf "/setup?token=%s" .D.Token)}}
 </div>
 {{end}}
 {{end}}

@@ -1,57 +1,57 @@
 {{define "content"}}
 <header class="page-head">
   <div class="titles">
-    <h1>存储与备份</h1>
-    <p class="sub">数据库和邮件文件在哪里、占多少空间，以及怎么备份和迁移。</p>
+    <h1>{{t "storage.heading"}}</h1>
+    <p class="sub">{{t "storage.intro"}}</p>
   </div>
 </header>
 
 <div class="stats">
-  <div class="stat"><b>{{.D.Messages}}</b><span>封邮件（{{size .D.Bytes}}）</span></div>
-  <div class="stat"><b>{{.D.Blobs}}</b><span>个邮件文件（{{size .D.BlobBytes}}，群发只存一份）</span></div>
-  <div class="stat"><b>{{size .D.DBSize}}</b><span>数据库</span></div>
-  {{if .D.FreeOK}}<div class="stat{{if .D.LowDisk}} bad{{end}}"><b>{{size .D.Free}}</b><span>数据目录剩余空间</span></div>{{end}}
+  <div class="stat"><b>{{num .D.Messages}}</b><span>{{t "storage.stat_messages" "n" .D.Messages "size" (size .D.Bytes)}}</span></div>
+  <div class="stat"><b>{{num .D.Blobs}}</b><span>{{t "storage.stat_blobs" "n" .D.Blobs "size" (size .D.BlobBytes)}}</span></div>
+  <div class="stat"><b>{{size .D.DBSize}}</b><span>{{t "storage.stat_db"}}</span></div>
+  {{if .D.FreeOK}}<div class="stat{{if .D.LowDisk}} bad{{end}}"><b>{{size .D.Free}}</b><span>{{t "storage.stat_free"}}</span></div>{{end}}
 </div>
 
-{{if .D.LowDisk}}<div class="notice bad"><i class="ico i-alert-tri"></i><span>磁盘快满了。剩余空间低于 512 MB 时，服务器会暂时拒收邮件（对方会稍后重试，不会丢信）。</span></div>{{end}}
-{{if .D.Pending}}<div class="notice info"><i class="ico i-info"></i><span>还有 {{.D.Pending}} 封邮件正在后台建立搜索索引（升级后首次启动时会处理旧邮件），完成前这些邮件搜不到。</span></div>{{end}}
+{{if .D.LowDisk}}<div class="notice bad"><i class="ico i-alert-tri"></i><span>{{t "storage.low_disk"}}</span></div>{{end}}
+{{if .D.Pending}}<div class="notice info"><i class="ico i-info"></i><span>{{t "storage.indexing" "n" (num .D.Pending)}}</span></div>{{end}}
 
 <section class="card">
-  <div class="card-head"><div><h2>当前配置</h2></div></div>
+  <div class="card-head"><div><h2>{{t "storage.config"}}</h2></div></div>
   <dl class="kv">
-    <dt>版本</dt><dd><code>{{.D.Version}}</code><span class="muted">数据库结构 v{{.D.Schema}}</span></dd>
-    <dt>数据目录</dt><dd><code>{{.D.DataDir}}</code><span class="muted">数据库、待处理邮件、证书{{if eq .D.Backend "local"}}、邮件文件{{end}}</span></dd>
-    <dt>邮件文件</dt><dd>{{if eq .D.Backend "s3"}}<span class="pill info">S3</span>{{else}}<span class="pill">本地磁盘</span>{{end}}<code>{{.D.BackendName}}</code></dd>
-    <dt>单封邮件上限</dt><dd>{{.D.MaxMB}} MB<span class="muted">启动参数 <code>-max-message-mb</code></span></dd>
-    <dt>写入方式</dt><dd>每封信落盘并 fsync 后才回复对方「已收到」，断电不丢信</dd>
+    <dt>{{t "storage.version"}}</dt><dd><code>{{.D.Version}}</code><span class="muted">{{t "storage.schema" "v" .D.Schema}}</span></dd>
+    <dt>{{t "storage.data_dir"}}</dt><dd><code>{{.D.DataDir}}</code><span class="muted">{{if eq .D.Backend "local"}}{{t "storage.data_dir_local"}}{{else}}{{t "storage.data_dir_s3"}}{{end}}</span></dd>
+    <dt>{{t "storage.files"}}</dt><dd>{{if eq .D.Backend "s3"}}<span class="pill info">S3</span>{{else}}<span class="pill">{{t "storage.local_disk"}}</span>{{end}}<code>{{.D.BackendName}}</code></dd>
+    <dt>{{t "storage.max_size"}}</dt><dd>{{.D.MaxMB}} MB<span class="muted">{{t "storage.max_size_flag_html"}}</span></dd>
+    <dt>{{t "storage.writes"}}</dt><dd>{{t "storage.writes_value"}}</dd>
   </dl>
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>备份</h2><p>运行中即可备份，不需要停机。</p></div></div>
+  <div class="card-head"><div><h2>{{t "storage.backup"}}</h2><p>{{t "storage.backup_help"}}</p></div></div>
   <pre class="code">domailm backup -data {{.D.DataDir}} -out domailm-$(date +%F).tar.gz</pre>
-  <p class="help">生成的压缩包包含数据库快照{{if eq .D.Backend "local"}}和全部邮件文件{{end}}，以及证书。恢复时把它解压到空的数据目录即可。{{if eq .D.Backend "s3"}}邮件文件在 S3 里，不在压缩包中，请为存储桶开启版本控制或跨区域复制。{{end}}</p>
-  <p class="help">升级时如果数据库结构有变化，程序会先自动在 <code>backups/</code> 下保存一份升级前的数据库，再执行迁移。</p>
+  <p class="help">{{if eq .D.Backend "local"}}{{t "storage.backup_contents_local"}}{{else}}{{t "storage.backup_contents_s3"}}{{end}}</p>
+  <p class="help">{{t "storage.upgrade_backup_html"}}</p>
 </section>
 
 <section class="card flush">
-  <div class="card-head"><div><h2>升级前的自动备份</h2><p>位于 <code>{{.D.DataDir}}/backups</code>，确认新版本运行正常后可以删除旧的。</p></div></div>
+  <div class="card-head"><div><h2>{{t "storage.auto_backups"}}</h2><p>{{t "storage.auto_backups_help_html" "dir" .D.DataDir}}</p></div></div>
   <div class="table-wrap"><table class="table">
-    <thead><tr><th>文件</th><th>大小</th><th>时间</th></tr></thead>
+    <thead><tr><th>{{t "storage.col.file"}}</th><th>{{t "storage.col.size"}}</th><th>{{t "storage.col.time"}}</th></tr></thead>
     <tbody>
     {{range .D.Backups}}<tr><td><code>{{.Name}}</code></td><td class="num">{{size .Size}}</td><td class="num">{{fmtTime .Time}}</td></tr>
-    {{else}}<tr><td colspan="3" class="empty-row">还没有自动备份。</td></tr>{{end}}
+    {{else}}<tr><td colspan="3" class="empty-row">{{t "storage.no_backups"}}</td></tr>{{end}}
     </tbody>
   </table></div>
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>把邮件文件迁到 S3（或迁回本地）</h2><p>S3 是可选的：不配置时邮件文件就放在数据目录里。数据库始终在本地。</p></div></div>
+  <div class="card-head"><div><h2>{{t "storage.migrate"}}</h2><p>{{t "storage.migrate_help"}}</p></div></div>
   <ol class="howto">
-    <li>停止服务。</li>
-    <li>设置 <code>DOMAILM_S3_ENDPOINT</code>、<code>DOMAILM_S3_BUCKET</code>、<code>DOMAILM_S3_ACCESS_KEY</code>、<code>DOMAILM_S3_SECRET_KEY</code>（可选 <code>DOMAILM_S3_REGION</code>、<code>DOMAILM_S3_PREFIX</code>、<code>DOMAILM_S3_PATH_STYLE=1</code>）。</li>
-    <li>运行 <code>domailm storage migrate -to {{if eq .D.Backend "s3"}}local{{else}}s3{{end}} -data {{.D.DataDir}}</code>，它会逐个复制并校验。</li>
-    <li>{{if eq .D.Backend "s3"}}去掉 S3 环境变量{{else}}带着同样的环境变量{{end}}启动服务。</li>
+    <li>{{t "storage.step_stop"}}</li>
+    <li>{{t "storage.step_env_html"}}</li>
+    <li>{{t "storage.step_run_html" "to" (or (and (eq .D.Backend "s3") "local") "s3") "dir" .D.DataDir}}</li>
+    <li>{{if eq .D.Backend "s3"}}{{t "storage.step_start_local"}}{{else}}{{t "storage.step_start_s3"}}{{end}}</li>
   </ol>
 </section>
 {{end}}

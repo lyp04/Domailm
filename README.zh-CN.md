@@ -7,6 +7,26 @@
 
 单文件自建邮局：一个 Go 二进制，接收整个域名（可含全部子域）下任意地址的来信，带 DKIM 签名发信，给邮件客户端提供 IMAP，并有网页端收发信和管理界面。所有数据都在一个数据目录里：一个 SQLite 数据库加邮件文件；邮件文件也可以（可选）放到 S3 兼容的对象存储。
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/zh-inbox-dark.webp">
+    <img src="docs/screenshots/zh-inbox-light.webp" alt="Domailm 网页邮箱：收件箱">
+  </picture>
+</p>
+
+<details>
+<summary>更多截图</summary>
+<br>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/zh-message-dark.webp">
+    <img src="docs/screenshots/zh-message-light.webp" alt="Domailm 网页邮箱：查看带附件的邮件">
+  </picture>
+</p>
+</details>
+
+<sub>截图为演示数据。界面跟随系统切换浅色和深色模式，手机上也能使用；提供简体中文和英文。</sub>
+
 - [功能](#功能)
 - [快速试用](#快速试用)
 - [生产部署](#生产部署)
@@ -36,6 +56,7 @@
 - **App 密码**：邮件客户端只用 App 密码登录，可逐个撤销；网页端支持 OIDC 单点登录（Keycloak、Authentik、Casdoor 等）。
 - **DNS 向导**：列出域名需要的每条记录，实时检测是否就绪。
 - **自动回复**：按域名、子域或单个地址设置，带防循环。
+- **中英文界面**：每个用户可以在「设置」里选择界面语言；选择之前以及登录页上，跟随浏览器的语言。界面文字都在 `locales/` 目录下的语言文件里，增加一种语言不需要改代码。
 
 暂不包含（有意为之）：POP3、JMAP、Sieve 过滤规则、CalDAV/CardDAV、多台服务器共享一个数据目录。
 

@@ -18,17 +18,20 @@ import (
 	"github.com/emersion/go-smtp"
 )
 
-// Categories the classifier can assign. Their order is the order shown in the UI.
+// Categories the classifier can assign. Their order is the order shown in the UI; Label
+// is the message ID of the name shown for them.
 var categories = []struct{ ID, Label, DefaultBox string }{
-	{"personal", "个人往来", "INBOX"},
-	{"notification", "通知 / 验证码 / 账单", "INBOX"},
-	{"newsletter", "订阅资讯", "INBOX"},
-	{"promotion", "广告推广", "Promotions"},
-	{"spam", "垃圾邮件", "Junk"},
-	{"phishing", "钓鱼 / 诈骗", "Junk"},
+	{"personal", "category.personal", "INBOX"},
+	{"notification", "category.notification", "INBOX"},
+	{"newsletter", "category.newsletter", "INBOX"},
+	{"promotion", "category.promotion", "Promotions"},
+	{"spam", "category.spam", "Junk"},
+	{"phishing", "category.phishing", "Junk"},
 }
 
-func categoryLabel(id string) string {
+// categoryKey returns the message ID of a category's name, or "" if there is no such
+// category.
+func categoryKey(id string) string {
 	for _, c := range categories {
 		if c.ID == id {
 			return c.Label
@@ -102,12 +105,12 @@ func (a *App) Deliver(ctx context.Context, in *Inbound) error {
 		}
 		switch {
 		case v.Score >= set.JunkScore:
-			category, reason = "spam", fmt.Sprintf("反垃圾评分 %.1f（阈值 %.1f）：%s", v.Score, set.JunkScore, hitList(v))
+			category, reason = "spam", storedMsg("reason.spam_score", "score", fmt.Sprintf("%.1f", v.Score), "threshold", fmt.Sprintf("%.1f", set.JunkScore), "hits", hitList(v))
 		case a.store.Get("ai_enabled") == "1":
 			rules, _ := a.store.AIExceptions()
 			if ex := senderException(rules, meta.FromAddr, chk.Aligned); ex != nil {
 				// A trusted sender skips the model entirely.
-				override, reason = ex.Mailbox, "例外规则：发件人 "+ex.Value+"，未经 AI 分类"
+				override, reason = ex.Mailbox, storedMsg("reason.sender_exception", "sender", ex.Value)
 			} else {
 				cctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 				c, err := a.Classify(cctx, ClassifyInput{From: h.Get("From"), To: strings.Join(in.Rcpts, ", "), Subject: meta.Subject, Auth: authSummary, Text: content.PlainText()})
@@ -118,7 +121,7 @@ func (a *App) Deliver(ctx context.Context, in *Inbound) error {
 					category, reason = c.Category, c.Reason
 					if c.Rule != nil {
 						override = c.Rule.Mailbox
-						reason += "（命中例外规则：" + c.Rule.Value + "）"
+						reason = storedMsg("reason.ai_exception", "reason", c.Reason, "rule", c.Rule.Value)
 					}
 				}
 			}

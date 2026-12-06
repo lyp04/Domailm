@@ -1,8 +1,8 @@
 {{define "content"}}
 <header class="page-head">
   <div class="titles">
-    <h1>用户</h1>
-    <p class="sub">给别人开账号后，到「收信规则」把某个邮箱地址或子域分配给 TA。TA 登录后只能看到分配给自己的邮件。</p>
+    <h1>{{t "nav.users"}}</h1>
+    <p class="sub">{{t "users.intro"}}</p>
   </div>
 </header>
 
@@ -12,38 +12,38 @@
     <summary>
       <span class="avatar{{if eq .ID $.User.ID}} accent{{end}}">{{initial .DisplayName .Username}}</span>
       <span class="main">
-        <b>{{.Username}}{{if .DisplayName}} <span class="muted">· {{.DisplayName}}</span>{{end}}{{if .IsAdmin}}<span class="pill info">管理员</span>{{end}}{{if .OIDCSub}}<span class="pill ok">已绑定 SSO</span>{{end}}{{if eq .ID $.User.ID}}<span class="pill">你</span>{{end}}</b>
-        <small>{{if .DefaultAddress}}{{.DefaultAddress}}{{else}}未设置默认发件地址{{end}}</small>
+        <b>{{.Username}}{{if .DisplayName}} <span class="muted">· {{.DisplayName}}</span>{{end}}{{if .IsAdmin}}<span class="pill info">{{t "users.admin"}}</span>{{end}}{{if .OIDCSub}}<span class="pill ok">{{t "users.sso_linked"}}</span>{{end}}{{if eq .ID $.User.ID}}<span class="pill">{{t "users.you"}}</span>{{end}}</b>
+        <small>{{if .DefaultAddress}}{{.DefaultAddress}}{{else}}{{t "users.no_default_address"}}{{end}}</small>
       </span>
       <i class="ico i-chevron-right"></i>
     </summary>
     <form method="post" action="/admin/users/{{.ID}}/update" class="form">
       <div class="fields">
-        <label>显示名称<input name="display_name" value="{{.DisplayName}}"></label>
-        <label>默认发件地址<input name="default_address" value="{{.DefaultAddress}}" spellcheck="false"></label>
-        <label>SSO 账号（邮箱或用户名）<input name="oidc_match" value="{{.OIDCMatch}}" placeholder="首次 SSO 登录时按此匹配"></label>
-        <label>重设密码<input name="password" type="password" autocomplete="new-password" placeholder="留空不改"></label>
+        <label>{{t "common.display_name"}}<input name="display_name" value="{{.DisplayName}}"></label>
+        <label>{{t "common.default_address"}}<input name="default_address" value="{{.DefaultAddress}}" spellcheck="false"></label>
+        <label>{{t "users.sso_match"}}<input name="oidc_match" value="{{.OIDCMatch}}" placeholder="{{t "users.sso_match_ph"}}"></label>
+        <label>{{t "users.reset_password"}}<input name="password" type="password" autocomplete="new-password" placeholder="{{t "users.reset_password_ph"}}"></label>
       </div>
-      <label class="check"><input type="checkbox" name="is_admin" value="1" {{if .IsAdmin}}checked{{end}} {{if eq .ID $.User.ID}}disabled{{end}}><span>管理员{{if eq .ID $.User.ID}}<span class="help">不能取消自己的管理员权限。</span>{{end}}</span></label>
-      <div class="form-actions"><button class="btn primary">保存</button>
-        {{if ne .ID $.User.ID}}<button class="btn danger" formaction="/admin/users/{{.ID}}/delete" data-confirm="确定删除用户 {{.Username}}？TA 的全部邮件会一并删除。"><i class="ico i-trash"></i>删除用户</button>{{end}}</div>
+      <label class="check"><input type="checkbox" name="is_admin" value="1" {{if .IsAdmin}}checked{{end}} {{if eq .ID $.User.ID}}disabled{{end}}><span>{{t "users.admin"}}{{if eq .ID $.User.ID}}<span class="help">{{t "users.admin_self"}}</span>{{end}}</span></label>
+      <div class="form-actions"><button class="btn primary">{{t "common.save"}}</button>
+        {{if ne .ID $.User.ID}}<button class="btn danger" formaction="/admin/users/{{.ID}}/delete" data-confirm="{{t "users.delete_confirm" "user" .Username}}"><i class="ico i-trash"></i>{{t "users.delete"}}</button>{{end}}</div>
     </form>
   </details>
   {{end}}
 </section>
 
 <section class="card">
-  <div class="card-head"><div><h2>添加用户</h2><p>至少设置密码或 SSO 账号其中一项，否则这个用户无法登录。</p></div></div>
+  <div class="card-head"><div><h2>{{t "users.add"}}</h2><p>{{t "users.add_help"}}</p></div></div>
   <form method="post" action="/admin/users" class="form">
     <div class="fields">
-      <label>用户名<input name="username" required autocomplete="off" spellcheck="false"></label>
-      <label>显示名称<input name="display_name"></label>
-      <label>默认发件地址<input name="default_address" placeholder="name@example.com" spellcheck="false"></label>
-      <label>SSO 账号（邮箱或用户名）<input name="oidc_match" placeholder="{{if .D.OIDC}}TA 在 SSO 里的邮箱或用户名{{else}}尚未配置 SSO{{end}}"></label>
-      <label>密码<input name="password" type="password" autocomplete="new-password" placeholder="用 SSO 登录的可留空"></label>
+      <label>{{t "common.username"}}<input name="username" required autocomplete="off" spellcheck="false"></label>
+      <label>{{t "common.display_name"}}<input name="display_name"></label>
+      <label>{{t "common.default_address"}}<input name="default_address" placeholder="name@example.com" spellcheck="false"></label>
+      <label>{{t "users.sso_match"}}<input name="oidc_match" placeholder="{{if .D.OIDC}}{{t "users.sso_match_new_ph"}}{{else}}{{t "users.sso_not_configured"}}{{end}}"></label>
+      <label>{{t "common.password"}}<input name="password" type="password" autocomplete="new-password" placeholder="{{t "users.password_ph"}}"></label>
     </div>
-    <label class="check"><input type="checkbox" name="is_admin" value="1"><span>管理员</span></label>
-    <div class="form-actions"><button class="btn primary"><i class="ico i-plus"></i>添加用户</button></div>
+    <label class="check"><input type="checkbox" name="is_admin" value="1"><span>{{t "users.admin"}}</span></label>
+    <div class="form-actions"><button class="btn primary"><i class="ico i-plus"></i>{{t "users.add_submit"}}</button></div>
   </form>
 </section>
 {{end}}

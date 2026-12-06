@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -82,7 +81,7 @@ func (a *App) handleMailList(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 	if q != "" {
 		d["Pending"] = a.store.PendingIndex()
 	}
-	a.render(w, r, c, "mail_list", &pageData{Title: boxLabel(mb.Name), Nav: "box:" + mb.Name, D: d})
+	a.render(w, r, c, "mail_list", &pageData{Title: c.L.boxLabel(mb.Name), Nav: "box:" + mb.Name, D: d})
 }
 
 func (a *App) loadMessage(w http.ResponseWriter, r *http.Request, c *reqCtx) (*Message, *Mailbox) {
@@ -121,7 +120,7 @@ func (a *App) handleMailView(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 	}
 	h, content, err := a.messageParts(m)
 	if err != nil {
-		http.Error(w, "邮件内容读取失败", 500)
+		http.Error(w, c.T("mail.err_read"), 500)
 		return
 	}
 	if !m.HasFlag(flagSeen) {
@@ -145,7 +144,7 @@ func (a *App) handleMailHTML(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 	}
 	_, content, err := a.messageParts(m)
 	if err != nil {
-		http.Error(w, "邮件内容读取失败", 500)
+		http.Error(w, c.T("mail.err_read"), 500)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -162,7 +161,7 @@ func (a *App) handleMailRaw(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	}
 	rc, err := a.store.OpenMessage(m)
 	if err != nil {
-		http.Error(w, "邮件内容读取失败", 500)
+		http.Error(w, c.T("mail.err_read"), 500)
 		return
 	}
 	defer rc.Close()
@@ -184,7 +183,7 @@ func (a *App) handleAttachment(w http.ResponseWriter, r *http.Request, c *reqCtx
 	}
 	rc, err := a.store.OpenMessage(m)
 	if err != nil {
-		http.Error(w, "邮件内容读取失败", 500)
+		http.Error(w, c.T("mail.err_read"), 500)
 		return
 	}
 	defer rc.Close()
@@ -259,21 +258,21 @@ func (a *App) handleMailAction(w http.ResponseWriter, r *http.Request, c *reqCtx
 	switch r.FormValue("action") {
 	case "delete":
 		if mb.Name == "Trash" {
-			err, msg = a.removeMessage(mb, m), "已彻底删除"
+			err, msg = a.removeMessage(mb, m), c.T("mail.deleted_forever")
 		} else {
-			err, msg = a.moveMessage(c.User, mb, m, "Trash"), "已移到废纸篓"
+			err, msg = a.moveMessage(c.User, mb, m, "Trash"), c.T("mail.moved_trash")
 		}
 	case "junk":
-		err, msg = a.moveMessage(c.User, mb, m, "Junk"), "已移到垃圾邮件"
+		err, msg = a.moveMessage(c.User, mb, m, "Junk"), c.T("mail.moved_junk")
 	case "notjunk", "inbox":
-		err, msg = a.moveMessage(c.User, mb, m, "INBOX"), "已移回收件箱"
+		err, msg = a.moveMessage(c.User, mb, m, "INBOX"), c.T("mail.moved_inbox")
 	case "archive":
-		err, msg = a.moveMessage(c.User, mb, m, "Archive"), "已归档"
+		err, msg = a.moveMessage(c.User, mb, m, "Archive"), c.T("mail.archived")
 	case "unread":
-		err, msg = a.setFlags(mb, m, withoutFlag(m.Flags, flagSeen)), "已标为未读"
+		err, msg = a.setFlags(mb, m, withoutFlag(m.Flags, flagSeen)), c.T("mail.marked_unread")
 	}
 	if err != nil {
-		a.setFlash(w, "err", "操作失败："+err.Error())
+		a.setFlash(w, "err", c.T("mail.err_action", "err", err))
 	} else if msg != "" {
 		a.setFlash(w, "ok", msg)
 	}
@@ -299,7 +298,7 @@ func prefixSubject(prefix, s string) string {
 
 func (a *App) handleCompose(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	d := map[string]any{"From": c.User.DefaultAddress}
-	title := "写信"
+	title := c.T("compose.title")
 	if id := formID(r, "reply"); id != 0 {
 		m, err := a.store.MessageForUser(c.User.ID, id)
 		if err != nil || m == nil {
@@ -330,9 +329,9 @@ func (a *App) handleCompose(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 			d["Cc"] = strings.Join(cc, ", ")
 		}
 		d["Subject"] = prefixSubject("Re:", m.Subject)
-		d["Body"] = fmt.Sprintf("\n\n%s，%s 写道：\n%s\n", m.Date.Format("2006-01-02 15:04"), decodeHeader(h.Get("From")), quote(content.PlainText()))
+		d["Body"] = "\n\n" + c.T("compose.quote_header", "date", m.Date, "from", decodeHeader(h.Get("From"))) + "\n" + quote(content.PlainText()) + "\n"
 		d["ReplyTo"] = m.ID
-		title = "回复"
+		title = c.T("mail.reply")
 	} else if id := formID(r, "forward"); id != 0 {
 		m, err := a.store.MessageForUser(c.User.ID, id)
 		if err != nil || m == nil {
@@ -344,9 +343,9 @@ func (a *App) handleCompose(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 			d["From"] = m.RcptTo
 		}
 		d["Subject"] = prefixSubject("Fwd:", m.Subject)
-		d["Body"] = fmt.Sprintf("\n\n---------- 转发的邮件 ----------\n发件人: %s\n日期: %s\n主题: %s\n收件人: %s\n\n%s\n",
-			decodeHeader(h.Get("From")), m.Date.Format("2006-01-02 15:04"), m.Subject, decodeHeader(h.Get("To")), content.PlainText())
-		title = "转发"
+		d["Body"] = "\n\n" + c.T("compose.forward_header", "from", decodeHeader(h.Get("From")), "date", m.Date,
+			"subject", m.Subject, "to", decodeHeader(h.Get("To"))) + "\n\n" + content.PlainText() + "\n"
+		title = c.T("mail.forward")
 	}
 	d["MaxMB"] = a.cfg.MaxMessageBytes >> 20
 	a.render(w, r, c, "compose", &pageData{Title: title, Nav: "compose", D: d})
@@ -358,15 +357,15 @@ func (a *App) handleSend(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	r.Body = http.MaxBytesReader(w, r.Body, a.cfg.MaxMessageBytes)
 	d := map[string]any{"MaxMB": a.cfg.MaxMessageBytes >> 20}
 	fail := func(msg string) {
-		a.render(w, r, c, "compose", &pageData{Title: "写信", Nav: "compose", Error: msg, D: d})
+		a.render(w, r, c, "compose", &pageData{Title: c.T("compose.title"), Nav: "compose", Error: msg, D: d})
 	}
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			fail(fmt.Sprintf("邮件太大：附件加起来不能超过约 %d MB", a.cfg.MaxMessageBytes*3/4>>20))
+			fail(c.T("compose.err_attachments_too_large", "mb", a.cfg.MaxMessageBytes*3/4>>20))
 			return
 		}
-		http.Error(w, "表单格式错误", http.StatusBadRequest)
+		http.Error(w, c.T("compose.err_form"), http.StatusBadRequest)
 		return
 	}
 	defer r.MultipartForm.RemoveAll()
@@ -376,17 +375,17 @@ func (a *App) handleSend(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	}
 	_, from := parseOneAddr(r.FormValue("from"))
 	if from == "" || !a.store.CanSendAs(c.User, from) {
-		fail("发件地址无效，或者你没有权限用这个地址发信")
+		fail(c.T("compose.err_from"))
 		return
 	}
 	to, err := parseAddrList(r.FormValue("to"))
 	if err != nil || len(to) == 0 {
-		fail("收件人地址格式不对")
+		fail(c.T("compose.err_to"))
 		return
 	}
 	cc, err := parseAddrList(r.FormValue("cc"))
 	if err != nil {
-		fail("抄送地址格式不对")
+		fail(c.T("compose.err_cc"))
 		return
 	}
 
@@ -428,9 +427,9 @@ func (a *App) handleSend(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	pr.Close()
 	if err != nil {
 		if errors.Is(err, errTooLarge) {
-			fail(fmt.Sprintf("邮件太大：编码后超过了 %d MB 的上限", a.cfg.MaxMessageBytes>>20))
+			fail(c.T("compose.err_too_large", "mb", a.cfg.MaxMessageBytes>>20))
 		} else {
-			fail("生成邮件失败：" + err.Error())
+			fail(c.T("compose.err_build", "err", err))
 		}
 		return
 	}
@@ -442,16 +441,16 @@ func (a *App) handleSend(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	}
 	sent, err := a.SubmitFromUser(context.Background(), c.User, from, rcpts, sp, false)
 	if err != nil {
-		fail("发送失败：" + err.Error())
+		fail(c.T("compose.err_send", "err", err))
 		return
 	}
 	defer sent.Close()
 
 	// Keep a copy in Sent and mark the original as answered.
 	if err := a.saveSent(c.User, sent, from); err != nil {
-		a.setFlash(w, "err", "已发送，但保存到「已发送」失败："+err.Error())
+		a.setFlash(w, "err", c.T("compose.err_save_sent", "err", err))
 	} else {
-		a.setFlash(w, "ok", "已发送")
+		a.setFlash(w, "ok", c.T("compose.sent"))
 	}
 	if orig != nil && !orig.HasFlag(flagAnswered) {
 		if mb, _ := a.store.MailboxByID(orig.MailboxID); mb != nil {

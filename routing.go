@@ -3,8 +3,8 @@ package main
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/mail"
+	"strconv"
 	"strings"
 )
 
@@ -42,7 +42,7 @@ func patternCandidates(addr string) []string {
 func normalizePattern(p string) (string, error) {
 	p = strings.ToLower(strings.TrimSpace(p))
 	if p == "" {
-		return "", errors.New("规则不能为空")
+		return "", errMsg("routes.err_empty")
 	}
 	if !strings.Contains(p, "@") {
 		p = "@" + p
@@ -50,7 +50,7 @@ func normalizePattern(p string) (string, error) {
 	i := strings.LastIndex(p, "@")
 	host := p[i+1:]
 	if !strings.Contains(host, ".") || strings.ContainsAny(p, " \t,;<>") || strings.Count(p, "@") != 1 {
-		return "", fmt.Errorf("规则格式不对：%q，应为 user@example.com 或 @sub.example.com", p)
+		return "", errMsg("routes.err_pattern", "pattern", strconv.Quote(p))
 	}
 	return p, nil
 }
