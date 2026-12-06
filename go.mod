@@ -4,8 +4,8 @@ go 1.27.4
 
 require (
 	blitiri.com.ar/go/spf v1.6.0
-	github.com/anthropics/anthropic-sdk-go/v2 v2.17.0
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.18.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/emersion/go-imap/v2 v2.0.0-beta.9
 	github.com/emersion/go-message v0.18.2
 	github.com/emersion/go-msgauth v0.7.1
